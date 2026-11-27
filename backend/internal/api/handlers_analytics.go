@@ -37,7 +37,7 @@ func (s *Server) handleEvaluatorCalibration(c *gin.Context) {
 	}
 
 	var matrix domain.ConfusionMatrix
-	var disagreements []domain.DisagreementCase
+	disagreements := []domain.DisagreementCase{}
 	for tid, hSc := range humanByTrace {
 		jSc, ok := judgeByTrace[tid]
 		if !ok {
@@ -191,7 +191,7 @@ func (s *Server) handleAnalyticsOverview(c *gin.Context) {
 		cpst = evaluator.Round4(totalCost / float64(successTraces))
 	}
 
-	var leaderboard []domain.LeaderboardRow
+	leaderboard := []domain.LeaderboardRow{}
 	for name, ag := range byAgent {
 		comp := 0.0
 		if ag.count > 0 {
@@ -300,7 +300,7 @@ func (s *Server) handleAnalyticsTrends(c *gin.Context) {
 
 func (s *Server) handleAnalyticsPareto(c *gin.Context) {
 	exps, _ := s.repo.ListExperiments(c.Request.Context(), s.projectID(c))
-	var pts []domain.ParetoPoint
+	pts := []domain.ParetoPoint{}
 	for _, e := range exps {
 		if e.Status != "COMPLETED" {
 			continue

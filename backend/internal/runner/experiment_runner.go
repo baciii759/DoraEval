@@ -368,6 +368,7 @@ func (r *ExperimentRunner) CompareExperiments(ctx context.Context, baseID, candI
 		Baseline:     *baseExp,
 		Candidate:    *candExp,
 		MetricDeltas: deltas,
+		ItemDiffs:    []domain.ItemDiff{},
 	}
 
 	avgItemScores := func(runs []domain.ExperimentRun) (map[string]float64, float64, int64, float64, string, string) {

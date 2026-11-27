@@ -26,9 +26,9 @@ async function loadAll() {
       api.getFailureModes(),
     ])
     overview.value = ov
-    trends.value = tr
-    pareto.value = pa
-    failureModes.value = fm.items
+    trends.value = Array.isArray(tr) ? tr : []
+    pareto.value = Array.isArray(pa) ? pa : []
+    failureModes.value = Array.isArray(fm?.items) ? fm.items : []
     if (ov.total_traces === 0) {
       mascot.setState('IDLE', '暂无上报数据，请通过 OTLP / Batch API 上报或注册真实 Agent 发起实验！')
     } else if (ov.loop_traces > 0) {
@@ -329,6 +329,31 @@ const failureOption = computed(() => ({
         </div>
       </div>
     </div>
+
+      <!-- Quick Start Banner when DB is empty -->
+      <div v-if="!loading && overview && overview.total_traces === 0" class="pixel-card p-5 bg-[#FFFDF7]">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 class="font-pixel text-base text-doraInk">🚀 欢迎使用 DoraEval！当前为纯净零数据状态，3 步快速开始</h2>
+            <p class="text-sm text-doraMuted mt-0.5">上报真实 Trace 或发起首场测评实验后，下方 KPI、趋势图、帕累托前沿与排行榜将自动点亮</p>
+          </div>
+          <span class="pixel-badge bg-[#E0F4FF] text-doraBlue">ZERO-MOCK CLEAN MODE</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <button @click="router.push('/registry')" class="pixel-card-sm p-3.5 text-left hover:bg-[#E0F4FF] transition cursor-pointer">
+            <div class="font-bold text-sm text-doraBlue mb-1">① 托管 Prompt / Skill / MCP</div>
+            <p class="text-xs text-doraMuted">前往「4D Pocket」统一托管版本化 System Prompt、SKILL.md 与 MCP Server。</p>
+          </button>
+          <button @click="router.push('/targets')" class="pixel-card-sm p-3.5 text-left hover:bg-[#FEF3C7] transition cursor-pointer">
+            <div class="font-bold text-sm text-doraInk mb-1">② 注册真实 Agent 与裁判模型</div>
+            <p class="text-xs text-doraMuted">配置 OpenAI Compatible / HTTP Webhook 被测目标与 LLM-as-a-Judge API Key。</p>
+          </button>
+          <button @click="router.push('/datasets')" class="pixel-card-sm p-3.5 text-left hover:bg-[#DCFCE7] transition cursor-pointer">
+            <div class="font-bold text-sm text-doraGreen mb-1">③ 创建测评集或接入 OTLP 上报</div>
+            <p class="text-xs text-doraMuted">导入 Golden Dataset 发起多 Trial 实验，或直接向 POST /v1/traces 上报生产 Trace。</p>
+          </button>
+        </div>
+      </div>
 
     <!-- Middle Row: Quality vs Cost Trend + Capability Radar & Leaderboard -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
