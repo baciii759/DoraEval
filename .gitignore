@@ -1,0 +1,18 @@
+# Data & local DB
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Binaries & deploy bundles
+backend/agenteval-server
+backend/agenteval-server.exe
+deploy/agenteval-server-linux
+deploy/*.tar.gz
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+*.log
+.env

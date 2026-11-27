@@ -1,0 +1,385 @@
+export interface Score {
+  id: string
+  project_id: string
+  trace_id: string
+  observation_id?: string
+  experiment_id?: string
+  experiment_run_id?: string
+  evaluator_id?: string
+  name: string
+  data_type: string
+  value_numeric: number
+  value_string?: string
+  passed: boolean
+  reasoning?: string
+  source: string
+  author?: string
+  created_at: string
+}
+
+export interface Observation {
+  id: string
+  trace_id: string
+  parent_observation_id: string
+  project_id: string
+  type: 'AGENT' | 'PLAN' | 'LLM' | 'TOOL' | 'RETRIEVER' | 'GUARDRAIL' | 'EVENT' | string
+  name: string
+  model?: string
+  provider?: string
+  input: string
+  output: string
+  attributes: Record<string, any>
+  status: string
+  status_message?: string
+  start_time: string
+  end_time: string
+  latency_ms: number
+  ttft_ms: number
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number
+}
+
+export interface Trace {
+  id: string
+  project_id: string
+  session_id: string
+  user_id: string
+  name: string
+  status: string
+  input: string
+  output: string
+  metadata: Record<string, any>
+  tags: string[]
+  total_latency_ms: number
+  ttft_ms: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  total_cost_usd: number
+  span_count: number
+  tool_call_count: number
+  has_loop: boolean
+  agent_version: string
+  release: string
+  started_at: string
+  ended_at: string
+  observations?: Observation[]
+  scores?: Score[]
+}
+
+export interface GraphNode {
+  id: string
+  label: string
+  type: string
+  status: string
+  latency_ms: number
+  tokens: number
+  model?: string
+  is_loop: boolean
+  x: number
+  y: number
+}
+
+export interface GraphEdge {
+  id: string
+  source: string
+  target: string
+  label?: string
+  is_loop: boolean
+  animated: boolean
+}
+
+export interface TraceGraph {
+  trace_id: string
+  has_loop: boolean
+  loop_detail?: string
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+}
+
+export interface Dataset {
+  id: string
+  project_id: string
+  name: string
+  description: string
+  version: string
+  tags: string[]
+  item_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface DatasetItem {
+  id: string
+  dataset_id: string
+  input: string
+  expected_output: string
+  expected_trajectory: string[]
+  metadata: Record<string, any>
+  source_trace_id?: string
+  created_at: string
+}
+
+export interface Evaluator {
+  id: string
+  project_id: string
+  name: string
+  metric_key: string
+  category: string
+  type: string
+  description: string
+  config: Record<string, any>
+  pass_threshold: number
+  enabled: boolean
+  created_at: string
+}
+
+export interface AgentTarget {
+  id: string
+  project_id: string
+  name: string
+  type: string
+  endpoint_url: string
+  model: string
+  prompt_version: string
+  system_prompt: string
+  config: Record<string, any>
+  created_at: string
+}
+
+export interface ExperimentSummary {
+  pass_at_1: number
+  pass_at_k: number
+  pass_power_k: number
+  trials_per_item: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  total_tokens: number
+  total_cost_usd: number
+  cpst_usd: number
+  success_count: number
+  total_items: number
+  metric_averages: Record<string, number>
+  pass_rates: Record<string, number>
+}
+
+export interface Experiment {
+  id: string
+  project_id: string
+  name: string
+  description: string
+  dataset_id: string
+  dataset_name: string
+  target_id: string
+  target_name: string
+  prompt_version: string
+  evaluator_ids: string[]
+  trials_per_item: number
+  concurrency: number
+  status: string
+  total_runs: number
+  completed_runs: number
+  summary: ExperimentSummary
+  created_at: string
+  completed_at?: string
+}
+
+export interface ExperimentRun {
+  id: string
+  experiment_id: string
+  dataset_item_id: string
+  trial_index: number
+  trace_id: string
+  input: string
+  expected_output: string
+  actual_output: string
+  status: string
+  passed: boolean
+  latency_ms: number
+  cost_usd: number
+  tokens: number
+  scores?: Score[]
+  created_at: string
+}
+
+export interface MetricDelta {
+  metric: string
+  baseline: number
+  candidate: number
+  delta: number
+  status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED'
+}
+
+export interface ItemDiff {
+  dataset_item_id: string
+  input_preview: string
+  expected_output: string
+  diff_status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED'
+  baseline_passed: boolean
+  candidate_passed: boolean
+  baseline_output: string
+  candidate_output: string
+  baseline_latency_ms: number
+  candidate_latency_ms: number
+  baseline_cost_usd: number
+  candidate_cost_usd: number
+  baseline_scores: Record<string, number>
+  candidate_scores: Record<string, number>
+  baseline_trace_id: string
+  candidate_trace_id: string
+  baseline_pass_rate: number
+  candidate_pass_rate: number
+}
+
+export interface ExperimentCompareResult {
+  baseline: Experiment
+  candidate: Experiment
+  metric_deltas: MetricDelta[]
+  improved_count: number
+  regressed_count: number
+  unchanged_count: number
+  item_diffs: ItemDiff[]
+}
+
+export interface GateRule {
+  metric: string
+  operator: string
+  value: number
+}
+
+export interface GateCheckResult {
+  experiment_id: string
+  passed: boolean
+  summary: string
+  results: { rule: GateRule; actual: number; passed: boolean }[]
+}
+
+export interface CalibrationReport {
+  evaluator_id: string
+  evaluator_name: string
+  metric_key: string
+  sample_count: number
+  agreement_rate: number
+  cohens_kappa: number
+  status: string
+  matrix: {
+    true_positive: number
+    true_negative: number
+    false_positive: number
+    false_negative: number
+  }
+  disagreements: {
+    trace_id: string
+    trace_name: string
+    human_passed: boolean
+    judge_passed: boolean
+    human_score: number
+    judge_score: number
+    judge_reason: string
+    human_notes: string
+  }[]
+}
+
+export interface AnnotationQueue {
+  id: string
+  project_id: string
+  name: string
+  description: string
+  rubric_metrics: string[]
+  pending_count: number
+  completed_count: number
+  created_at: string
+}
+
+export interface AnnotationTask {
+  id: string
+  queue_id: string
+  trace_id: string
+  status: string
+  assignee: string
+  rubric_scores: Record<string, number>
+  passed: boolean
+  corrected_output: string
+  notes: string
+  promoted_dataset_id?: string
+  created_at: string
+  completed_at?: string
+  trace?: Trace
+}
+
+export interface OnlineEvalRule {
+  id: string
+  project_id: string
+  name: string
+  enabled: boolean
+  sample_rate: number
+  filter_agent_version: string
+  filter_status: string
+  evaluator_ids: string[]
+  alert_threshold: number
+  hit_count: number
+  alert_count: number
+  last_triggered_at?: string
+  created_at: string
+}
+
+export interface JudgeSettings {
+  provider: string
+  base_url: string
+  model: string
+  api_key?: string
+  has_api_key: boolean
+  use_cot: boolean
+  use_escape_hatch: boolean
+  position_swap: boolean
+}
+
+export interface OverviewMetrics {
+  total_traces: number
+  error_traces: number
+  loop_traces: number
+  avg_task_completion: number
+  latest_pass_power_k: number
+  p50_latency_ms: number
+  p95_latency_ms: number
+  total_tokens: number
+  total_cost_usd: number
+  cpst_usd: number
+  radar_metrics: Record<string, number>
+  model_leaderboard: {
+    agent_version: string
+    trace_count: number
+    completion_rate: number
+    pass_power_3: number
+    avg_latency_ms: number
+    avg_cost_usd: number
+    status: string
+  }[]
+  active_alert_count: number
+}
+
+export interface TrendPoint {
+  label: string
+  trace_count: number
+  avg_quality: number
+  avg_latency_ms: number
+  total_cost_usd: number
+}
+
+export interface ParetoPoint {
+  name: string
+  agent_version: string
+  quality_score: number
+  avg_cost_usd: number
+  avg_latency_ms: number
+  pass_power_k: number
+  run_count: number
+}
+
+export interface FailureModeStat {
+  mode: string
+  label: string
+  count: number
+  percentage: number
+}

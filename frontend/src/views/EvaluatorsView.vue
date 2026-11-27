@@ -1,0 +1,336 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '../api/client'
+import type { CalibrationReport, Evaluator, Score } from '../api/types'
+import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
+import { useMascotStore } from '../stores/mascot'
+
+const router = useRouter()
+const mascot = useMascotStore()
+
+const evaluators = ref<Evaluator[]>([])
+const categoryFilter = ref('')
+const activeEval = ref<Evaluator | null>(null)
+const activeTab = ref<'dryrun' | 'calibration'>('dryrun')
+
+// Dry-run sandbox
+const dryInput = ref('订单 ORD-2026-991 少发了一件蓝牙耳机，请核实物流重量并退款 ¥199')
+const dryActual = ref('已核实包裹出库称重缺少 180g，已发起部分退款 ¥199.00，预计 1-3 个工作日原路退回。')
+const dryExpected = ref('已核实包裹出库称重缺少 180g，确认少发 1 件蓝牙耳机。已发起部分退款 ¥199.00。')
+const dryExpTools = ref('query_order, check_logistics_weight, issue_partial_refund')
+const dryActTools = ref('query_order, check_logistics_weight, issue_partial_refund')
+const dryResult = ref<Score | null>(null)
+const dryLoading = ref(false)
+
+// Calibration report
+const calibration = ref<CalibrationReport | null>(null)
+
+// Create custom evaluator modal
+const showNewModal = ref(false)
+const newForm = ref({
+  name: '',
+  metric_key: '',
+  category: 'L1_OUTCOME',
+  type: 'LLM_JUDGE',
+  description: '',
+  pass_threshold: 0.75,
+  rubric: '请先输出 Chain-of-Thought 推理步骤，再给出 0~1 评分。若信息不足返回 UNKNOWN。',
+})
+
+const filteredEvals = computed(() => {
+  if (!categoryFilter.value) return evaluators.value
+  return evaluators.value.filter((e) => e.category === categoryFilter.value)
+})
+
+async function loadEvaluators() {
+  evaluators.value = await api.listEvaluators()
+  if (!activeEval.value && evaluators.value.length) {
+    await selectEval(evaluators.value[0])
+  }
+}
+
+async function selectEval(ev: Evaluator) {
+  activeEval.value = ev
+  dryResult.value = null
+  calibration.value = await api.getCalibration(ev.id)
+}
+
+async function runDryTest() {
+  if (!activeEval.value) return
+  dryLoading.value = true
+  mascot.setState('JUDGING', `正在沙盒 Dry-Run 测评器「${activeEval.value.name}」...`)
+  try {
+    dryResult.value = await api.dryRunEvaluator(activeEval.value.id, {
+      input: dryInput.value,
+      actual_output: dryActual.value,
+      expected_output: dryExpected.value,
+      expected_trajectory: dryExpTools.value.split(',').map((s) => s.trim()).filter(Boolean),
+      actual_tools: dryActTools.value.split(',').map((s) => s.trim()).filter(Boolean),
+    })
+    mascot.setState(
+      dryResult.value.passed ? 'SUCCESS' : 'ALERT',
+      `Dry-Run 完成：得分 ${(dryResult.value.value_numeric * 100).toFixed(0)}% (${dryResult.value.passed ? 'PASS' : 'FAIL'})`,
+      3500,
+    )
+  } finally {
+    dryLoading.value = false
+  }
+}
+
+async function createEvaluator() {
+  if (!newForm.value.name.trim() || !newForm.value.metric_key.trim()) return
+  const created = await api.createEvaluator({
+    name: newForm.value.name,
+    metric_key: newForm.value.metric_key,
+    category: newForm.value.category,
+    type: newForm.value.type,
+    description: newForm.value.description,
+    pass_threshold: newForm.value.pass_threshold,
+    config: newForm.value.type === 'LLM_JUDGE' ? { rubric: newForm.value.rubric, cot: true } : { mode: 'in_order' },
+  })
+  showNewModal.value = false
+  await loadEvaluators()
+  await selectEval(created)
+  mascot.setState('SUCCESS', `新测评器「${created.name}」已收入四次元口袋！`, 3000)
+}
+
+onMounted(loadEvaluators)
+</script>
+
+<template>
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <!-- Left: 6-Layer Evaluator Registry -->
+    <div class="lg:col-span-5 space-y-3">
+      <div class="pixel-card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="font-pixel text-sm flex items-center gap-2">
+            <PixelGadgetIcon name="magnifier" :size="20" />
+            <span>Evaluators · 六层指标库</span>
+          </div>
+          <button @click="showNewModal = true" class="pixel-btn pixel-btn-blue text-[11px] py-1 px-2">+ 自定义</button>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 mb-3">
+          <button
+            v-for="cat in ['', 'L1_OUTCOME', 'L2_TRAJECTORY', 'L3_TOOL', 'L4_RAG', 'L5_SAFETY']"
+            :key="cat"
+            @click="categoryFilter = cat"
+            class="pixel-badge cursor-pointer"
+            :class="categoryFilter === cat ? 'bg-doraBlue text-white' : 'bg-white text-doraInk'"
+          >
+            {{ cat || 'ALL' }}
+          </button>
+        </div>
+
+        <div class="space-y-2 max-h-[600px] overflow-auto pr-1">
+          <div
+            v-for="ev in filteredEvals"
+            :key="ev.id"
+            @click="selectEval(ev)"
+            class="p-3 rounded border-2 cursor-pointer transition"
+            :class="
+              activeEval?.id === ev.id
+                ? 'bg-[#E0F4FF] border-doraInk shadow-[3px_3px_0_#1D2B53]'
+                : 'bg-white border-doraInk/25 hover:border-doraInk'
+            "
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-xs text-doraInk">{{ ev.name }}</span>
+              <span class="pixel-badge bg-[#EDE9FE] text-doraPurple">{{ ev.type }}</span>
+            </div>
+            <div class="flex items-center gap-2 mt-1">
+              <span class="pixel-badge bg-[#EAF6FF] text-doraBlue">{{ ev.category }}</span>
+              <span class="font-mono text-[10px] text-doraMuted">key: {{ ev.metric_key }} · 阈值 ≥ {{ ev.pass_threshold }}</span>
+            </div>
+            <p class="text-[11px] text-doraMuted mt-1.5">{{ ev.description }}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Dry-Run & Human Calibration -->
+    <div class="lg:col-span-7 space-y-4" v-if="activeEval">
+      <div class="pixel-card p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-doraInk/15 pb-3 mb-3">
+          <div>
+            <h2 class="font-pixel text-sm text-doraInk">{{ activeEval.name }}</h2>
+            <p class="text-xs text-doraMuted">{{ activeEval.description }}</p>
+          </div>
+          <div class="flex gap-2">
+            <button
+              @click="activeTab = 'dryrun'"
+              class="pixel-btn text-xs"
+              :class="activeTab === 'dryrun' ? 'pixel-btn-blue' : ''"
+            >
+              ⚡ 实时 Dry-Run 沙盒
+            </button>
+            <button
+              @click="activeTab = 'calibration'"
+              class="pixel-btn text-xs"
+              :class="activeTab === 'calibration' ? 'pixel-btn-gold' : ''"
+            >
+              🎯 人机校准 (Kappa)
+            </button>
+          </div>
+        </div>
+
+        <!-- Dry-Run Sandbox -->
+        <div v-if="activeTab === 'dryrun'" class="space-y-3">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold mb-1">用户输入 (Input)</label>
+              <textarea v-model="dryInput" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-bold mb-1">预期输出 (Expected)</label>
+              <textarea v-model="dryExpected" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">Agent 实际输出 (Actual Output — 试试填手机号触发 PII Guard！)</label>
+            <textarea v-model="dryActual" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold mb-1">预期工具轨迹 (逗号分隔)</label>
+              <input v-model="dryExpTools" class="pixel-input w-full text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold mb-1">实际调用工具 (试试重复 3 次触发死循环！)</label>
+              <input v-model="dryActTools" class="pixel-input w-full text-xs font-mono" />
+            </div>
+          </div>
+
+          <button @click="runDryTest" :disabled="dryLoading" class="pixel-btn pixel-btn-blue">
+            <PixelGadgetIcon name="copter" :size="15" />
+            {{ dryLoading ? '评测中...' : '运行 Dry-Run 调试' }}
+          </button>
+
+          <div v-if="dryResult" class="pixel-card-sm p-4 bg-[#FFFBEB] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-pixel text-xs">DRY-RUN RESULT · {{ dryResult.name }}</span>
+              <span
+                class="pixel-badge text-xs"
+                :class="dryResult.passed ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEE2E2] text-doraRed'"
+              >
+                SCORE: {{ (dryResult.value_numeric * 100).toFixed(1) }}% · {{ dryResult.passed ? 'PASS' : 'FAIL' }}
+              </span>
+            </div>
+            <p class="text-xs text-doraInk leading-relaxed bg-white p-2.5 border-2 border-doraInk/25 rounded">
+              {{ dryResult.reasoning }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Calibration Panel -->
+        <div v-else-if="calibration" class="space-y-4">
+          <div class="grid grid-cols-3 gap-3">
+            <div class="pixel-card-sm p-3 text-center">
+              <div class="font-pixel text-[10px] text-doraMuted">COHEN'S KAPPA</div>
+              <div class="font-pixel text-2xl text-doraBlue mt-1">{{ calibration.cohens_kappa.toFixed(3) }}</div>
+              <span
+                class="pixel-badge mt-1"
+                :class="calibration.status === 'CALIBRATED' ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEF3C7] text-[#B45309]'"
+              >
+                {{ calibration.status }}
+              </span>
+            </div>
+            <div class="pixel-card-sm p-3 text-center">
+              <div class="font-pixel text-[10px] text-doraMuted">AGREEMENT RATE</div>
+              <div class="font-pixel text-2xl text-doraGreen mt-1">{{ (calibration.agreement_rate * 100).toFixed(1) }}%</div>
+              <div class="text-[10px] text-doraMuted mt-1">业界校准目标 ≥ 85%</div>
+            </div>
+            <div class="pixel-card-sm p-3 text-center">
+              <div class="font-pixel text-[10px] text-doraMuted">GOLD SAMPLES</div>
+              <div class="font-pixel text-2xl text-doraInk mt-1">{{ calibration.sample_count }}</div>
+              <div class="text-[10px] text-doraMuted mt-1">人工与裁判重叠样本</div>
+            </div>
+          </div>
+
+          <!-- 2x2 Confusion Matrix -->
+          <div>
+            <div class="font-pixel text-xs mb-2">2×2 人机混淆矩阵 (Human vs LLM Judge)</div>
+            <div class="grid grid-cols-2 gap-2 max-w-md text-center text-xs">
+              <div class="p-3 bg-[#DCFCE7] border-2 border-doraInk rounded">
+                <div class="font-pixel text-[10px]">TP (人Pass / 机Pass)</div>
+                <div class="font-pixel text-xl text-doraGreen">{{ calibration.matrix.true_positive }}</div>
+              </div>
+              <div class="p-3 bg-[#FEE2E2] border-2 border-doraInk rounded">
+                <div class="font-pixel text-[10px]">FN (人Pass / 机Fail)</div>
+                <div class="font-pixel text-xl text-doraRed">{{ calibration.matrix.false_negative }}</div>
+              </div>
+              <div class="p-3 bg-[#FEF3C7] border-2 border-doraInk rounded">
+                <div class="font-pixel text-[10px]">FP (人Fail / 机Pass)</div>
+                <div class="font-pixel text-xl text-[#B45309]">{{ calibration.matrix.false_positive }}</div>
+              </div>
+              <div class="p-3 bg-[#DCFCE7] border-2 border-doraInk rounded">
+                <div class="font-pixel text-[10px]">TN (人Fail / 机Fail)</div>
+                <div class="font-pixel text-xl text-doraGreen">{{ calibration.matrix.true_negative }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Disagreement Cases -->
+          <div>
+            <div class="font-pixel text-xs mb-2">人机分歧诊断样本 ({{ calibration.disagreements?.length || 0 }})</div>
+            <div v-if="calibration.disagreements?.length" class="space-y-2">
+              <div
+                v-for="d in calibration.disagreements"
+                :key="d.trace_id"
+                class="p-3 bg-white border-2 border-doraRed/60 rounded text-xs space-y-1"
+              >
+                <div class="flex items-center justify-between">
+                  <button @click="router.push(`/traces/${d.trace_id}`)" class="font-bold text-doraBlue underline">
+                    {{ d.trace_name }} ({{ d.trace_id }})
+                  </button>
+                  <div class="flex gap-1.5">
+                    <span class="pixel-badge bg-[#E0F4FF]">Human: {{ d.human_passed ? 'PASS' : 'FAIL' }}</span>
+                    <span class="pixel-badge bg-[#FEE2E2] text-doraRed">Judge: {{ d.judge_passed ? 'PASS' : 'FAIL' }}</span>
+                  </div>
+                </div>
+                <div class="text-doraMuted"><b>人工批注:</b> {{ d.human_notes }}</div>
+                <div class="text-doraMuted"><b>裁判依据:</b> {{ d.judge_reason }}</div>
+              </div>
+            </div>
+            <p v-else class="text-xs text-doraMuted">当前人机完全一致或尚无足够人工金标样本（可前往「人工标注台」补充标注）。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Create Custom Evaluator Modal -->
+    <div v-if="showNewModal" class="fixed inset-0 z-50 bg-doraInk/50 flex items-center justify-center p-4" @click.self="showNewModal = false">
+      <div class="pixel-card max-w-lg w-full p-5 space-y-3">
+        <h3 class="font-pixel text-sm">新建自定义测评器</h3>
+        <input v-model="newForm.name" placeholder="测评器名称（如 礼貌度评估）" class="pixel-input w-full" />
+        <div class="grid grid-cols-2 gap-2">
+          <input v-model="newForm.metric_key" placeholder="metric_key (如 politeness)" class="pixel-input" />
+          <input v-model.number="newForm.pass_threshold" type="number" step="0.05" min="0" max="1" class="pixel-input" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <select v-model="newForm.category" class="pixel-select">
+            <option value="L1_OUTCOME">L1_OUTCOME</option>
+            <option value="L2_TRAJECTORY">L2_TRAJECTORY</option>
+            <option value="L3_TOOL">L3_TOOL</option>
+            <option value="L4_RAG">L4_RAG</option>
+            <option value="L5_SAFETY">L5_SAFETY</option>
+          </select>
+          <select v-model="newForm.type" class="pixel-select">
+            <option value="LLM_JUDGE">LLM_JUDGE (模型裁判)</option>
+            <option value="TRAJECTORY">TRAJECTORY (轨迹匹配)</option>
+            <option value="DETERMINISTIC">DETERMINISTIC (确定性代码)</option>
+          </select>
+        </div>
+        <textarea v-model="newForm.description" rows="2" placeholder="测评说明" class="pixel-textarea w-full"></textarea>
+        <textarea v-if="newForm.type === 'LLM_JUDGE'" v-model="newForm.rubric" rows="3" placeholder="Judge Rubric Prompt" class="pixel-textarea w-full text-xs"></textarea>
+        <div class="flex justify-end gap-2">
+          <button @click="showNewModal = false" class="pixel-btn text-xs">取消</button>
+          <button @click="createEvaluator" class="pixel-btn pixel-btn-blue text-xs">创建测评器</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

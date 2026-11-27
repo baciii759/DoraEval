@@ -1,0 +1,1131 @@
+package api
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"agenteval-platform/internal/domain"
+	"agenteval-platform/internal/evaluator"
+	"agenteval-platform/internal/ingestion"
+	"agenteval-platform/internal/runner"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type Server struct {
+	repo      domain.Repository
+	engine    *evaluator.Engine
+	expRunner *runner.ExperimentRunner
+	staticDir string
+}
+
+func NewServer(repo domain.Repository, engine *evaluator.Engine, expRunner *runner.ExperimentRunner, staticDir string) *Server {
+	return &Server{
+		repo:      repo,
+		engine:    engine,
+		expRunner: expRunner,
+		staticDir: staticDir,
+	}
+}
+
+func (s *Server) Router() *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(corsMiddleware())
+
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "agenteval-hub", "mascot": "EvalCat"})
+	})
+
+	// Standard OpenTelemetry OTLP/HTTP JSON endpoint
+	r.POST("/v1/traces", s.handleOTLPIngest)
+
+	api := r.Group("/api/v1")
+	{
+		api.GET("/projects", s.handleListProjects)
+		api.POST("/ingest/batch", s.handleBatchIngest)
+
+		// Traces
+		api.GET("/traces", s.handleListTraces)
+		api.GET("/traces/:id", s.handleGetTrace)
+		api.GET("/traces/:id/graph", s.handleGetTraceGraph)
+		api.POST("/traces/:id/promote", s.handlePromoteTrace)
+
+		// Datasets
+		api.GET("/datasets", s.handleListDatasets)
+		api.POST("/datasets", s.handleCreateDataset)
+		api.GET("/datasets/:id", s.handleGetDataset)
+		api.DELETE("/datasets/:id", s.handleDeleteDataset)
+		api.GET("/datasets/:id/items", s.handleListDatasetItems)
+		api.POST("/datasets/:id/items", s.handleCreateDatasetItem)
+		api.DELETE("/datasets/:id/items/:itemId", s.handleDeleteDatasetItem)
+		api.POST("/datasets/:id/import", s.handleImportDatasetItems)
+
+		// Evaluators
+		api.GET("/evaluators", s.handleListEvaluators)
+		api.POST("/evaluators", s.handleCreateEvaluator)
+		api.PUT("/evaluators/:id", s.handleUpdateEvaluator)
+		api.DELETE("/evaluators/:id", s.handleDeleteEvaluator)
+		api.POST("/evaluators/:id/dry-run", s.handleEvaluatorDryRun)
+		api.GET("/evaluators/:id/calibration", s.handleEvaluatorCalibration)
+
+		// Agent Targets
+		api.GET("/targets", s.handleListTargets)
+		api.POST("/targets", s.handleCreateTarget)
+		api.PUT("/targets/:id", s.handleUpdateTarget)
+		api.DELETE("/targets/:id", s.handleDeleteTarget)
+
+		// Experiments
+		api.GET("/experiments", s.handleListExperiments)
+		api.POST("/experiments", s.handleCreateExperiment)
+		api.GET("/experiments/compare", s.handleCompareExperiments)
+		api.GET("/experiments/:id", s.handleGetExperiment)
+		api.DELETE("/experiments/:id", s.handleDeleteExperiment)
+		api.POST("/experiments/:id/run", s.handleRunExperiment)
+		api.GET("/experiments/:id/stream", s.handleStreamExperiment)
+		api.GET("/experiments/:id/runs", s.handleListExperimentRuns)
+		api.POST("/experiments/:id/gate-check", s.handleGateCheck)
+
+		// Scores
+		api.POST("/scores", s.handleCreateScore)
+
+		// Annotation Queues & Tasks
+		api.GET("/annotation-queues", s.handleListAnnotationQueues)
+		api.POST("/annotation-queues", s.handleCreateAnnotationQueue)
+		api.GET("/annotation-queues/:id/tasks", s.handleListAnnotationTasks)
+		api.POST("/annotation-tasks/:id/submit", s.handleSubmitAnnotationTask)
+
+		// Online Eval Rules
+		api.GET("/online-rules", s.handleListOnlineRules)
+		api.POST("/online-rules", s.handleCreateOnlineRule)
+		api.PUT("/online-rules/:id", s.handleUpdateOnlineRule)
+		api.DELETE("/online-rules/:id", s.handleDeleteOnlineRule)
+
+		// Settings
+		api.GET("/settings/judge", s.handleGetJudgeSettings)
+		api.PUT("/settings/judge", s.handleUpdateJudgeSettings)
+
+		// Analytics
+		api.GET("/analytics/overview", s.handleAnalyticsOverview)
+		api.GET("/analytics/trends", s.handleAnalyticsTrends)
+		api.GET("/analytics/pareto", s.handleAnalyticsPareto)
+		api.GET("/analytics/failure-modes", s.handleAnalyticsFailureModes)
+	}
+
+	// Serve built Vue 3 SPA when STATIC_DIR is configured (production single-port mode)
+	if s.staticDir != "" {
+		if info, err := os.Stat(s.staticDir); err == nil && info.IsDir() {
+			r.NoRoute(func(c *gin.Context) {
+				reqPath := c.Request.URL.Path
+				if strings.HasPrefix(reqPath, "/api/") || strings.HasPrefix(reqPath, "/v1/") {
+					c.JSON(http.StatusNotFound, gin.H{"error": "endpoint not found"})
+					return
+				}
+				fullPath := filepath.Join(s.staticDir, filepath.Clean(reqPath))
+				if st, err := os.Stat(fullPath); err == nil && !st.IsDir() {
+					c.File(fullPath)
+					return
+				}
+				c.File(filepath.Join(s.staticDir, "index.html"))
+			})
+		}
+	}
+
+	return r
+}
+
+func corsMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
+func (s *Server) projectID(c *gin.Context) string {
+	if pid := c.Query("project_id"); pid != "" {
+		return pid
+	}
+	return "proj_default"
+}
+
+func (s *Server) handleListProjects(c *gin.Context) {
+	list, err := s.repo.ListProjects(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+// --- Ingestion ---
+
+func (s *Server) handleOTLPIngest(c *gin.Context) {
+	var req ingestion.OTLPTraceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid OTLP JSON payload: " + err.Error()})
+		return
+	}
+	pid := s.projectID(c)
+	traces, obs := ingestion.ParseOTLP(pid, &req)
+	obsByTrace := map[string][]domain.Observation{}
+	for _, o := range obs {
+		obsByTrace[o.TraceID] = append(obsByTrace[o.TraceID], o)
+	}
+	var onlineScores int
+	for i := range traces {
+		_ = s.repo.SaveTrace(c.Request.Context(), &traces[i])
+		tObs := obsByTrace[traces[i].ID]
+		_ = s.repo.SaveObservations(c.Request.Context(), tObs)
+		scs := s.expRunner.ApplyOnlineEvalRules(c.Request.Context(), &traces[i], tObs)
+		onlineScores += len(scs)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"status":               "accepted",
+		"ingested_traces":      len(traces),
+		"ingested_spans":       len(obs),
+		"online_eval_scores":   onlineScores,
+		"partialSuccess":       map[string]any{},
+	})
+}
+
+func (s *Server) handleBatchIngest(c *gin.Context) {
+	var req struct {
+		Traces []domain.Trace `json:"traces"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	pid := s.projectID(c)
+	now := time.Now().UTC()
+	ingestedIDs := []string{}
+	for i := range req.Traces {
+		tr := &req.Traces[i]
+		if tr.ID == "" {
+			tr.ID = "tr_" + uuid.NewString()[:10]
+		}
+		if tr.ProjectID == "" {
+			tr.ProjectID = pid
+		}
+		if tr.Status == "" {
+			tr.Status = "OK"
+		}
+		if tr.StartedAt.IsZero() {
+			tr.StartedAt = now
+		}
+		var totalLat int64
+		var inTok, outTok, toolCnt int
+		var cost float64
+		cur := tr.StartedAt
+		for j := range tr.Observations {
+			o := &tr.Observations[j]
+			if o.ID == "" {
+				o.ID = "sp_" + uuid.NewString()[:8]
+			}
+			o.TraceID = tr.ID
+			o.ProjectID = tr.ProjectID
+			if o.Status == "" {
+				o.Status = "OK"
+			}
+			if o.StartTime.IsZero() {
+				o.StartTime = cur
+				o.EndTime = cur.Add(time.Duration(o.LatencyMs) * time.Millisecond)
+				cur = o.EndTime
+			}
+			totalLat += o.LatencyMs
+			inTok += o.InputTokens
+			outTok += o.OutputTokens
+			cost += o.CostUSD
+			if o.Type == "TOOL" {
+				toolCnt++
+			}
+		}
+		if tr.TotalLatencyMs == 0 {
+			tr.TotalLatencyMs = totalLat
+		}
+		if tr.EndedAt.IsZero() {
+			tr.EndedAt = tr.StartedAt.Add(time.Duration(tr.TotalLatencyMs) * time.Millisecond)
+		}
+		if tr.TotalTokens == 0 {
+			tr.InputTokens = inTok
+			tr.OutputTokens = outTok
+			tr.TotalTokens = inTok + outTok
+		}
+		if tr.TotalCostUSD == 0 {
+			tr.TotalCostUSD = cost
+		}
+		tr.SpanCount = len(tr.Observations)
+		tr.ToolCallCount = toolCnt
+		hasLoop, _ := ingestion.DetectLoop(tr.Observations)
+		tr.HasLoop = hasLoop
+
+		_ = s.repo.SaveTrace(c.Request.Context(), tr)
+		_ = s.repo.SaveObservations(c.Request.Context(), tr.Observations)
+		_ = s.expRunner.ApplyOnlineEvalRules(c.Request.Context(), tr, tr.Observations)
+		ingestedIDs = append(ingestedIDs, tr.ID)
+	}
+	c.JSON(http.StatusOK, gin.H{"ingested_count": len(ingestedIDs), "trace_ids": ingestedIDs})
+}
+
+// --- Traces ---
+
+func (s *Server) handleListTraces(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	f := domain.TraceFilter{
+		ProjectID:    s.projectID(c),
+		Search:       c.Query("search"),
+		Status:       c.Query("status"),
+		AgentVersion: c.Query("agent_version"),
+		ToolName:     c.Query("tool"),
+		Limit:        limit,
+		Offset:       offset,
+	}
+	if hl := c.Query("has_loop"); hl == "true" || hl == "false" {
+		b := hl == "true"
+		f.HasLoop = &b
+	}
+	items, total, err := s.repo.ListTraces(c.Request.Context(), f)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []domain.Trace{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
+}
+
+func (s *Server) handleGetTrace(c *gin.Context) {
+	tr, err := s.repo.GetTrace(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
+		return
+	}
+	c.JSON(http.StatusOK, tr)
+}
+
+func (s *Server) handleGetTraceGraph(c *gin.Context) {
+	obs, err := s.repo.ListObservationsByTrace(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace observations not found"})
+		return
+	}
+	graph := ingestion.BuildTraceGraph(c.Param("id"), obs)
+	c.JSON(http.StatusOK, graph)
+}
+
+func (s *Server) handlePromoteTrace(c *gin.Context) {
+	tr, err := s.repo.GetTrace(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
+		return
+	}
+	var req struct {
+		Target         string `json:"target"` // "dataset" | "annotation_queue"
+		DatasetID      string `json:"dataset_id"`
+		QueueID        string `json:"queue_id"`
+		ExpectedOutput string `json:"expected_output"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Target == "annotation_queue" || req.QueueID != "" {
+		qid := req.QueueID
+		if qid == "" {
+			queues, _ := s.repo.ListAnnotationQueues(c.Request.Context(), tr.ProjectID)
+			if len(queues) > 0 {
+				qid = queues[0].ID
+			}
+		}
+		task := domain.AnnotationTask{
+			ID: "at_" + uuid.NewString()[:8], QueueID: qid, TraceID: tr.ID,
+			Status: "PENDING", Assignee: "reviewer", CreatedAt: time.Now().UTC(),
+		}
+		if err := s.repo.CreateAnnotationTask(c.Request.Context(), &task); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"promoted_to": "annotation_queue", "task": task})
+		return
+	}
+
+	// Default: promote to Dataset
+	dsID := req.DatasetID
+	if dsID == "" {
+		datasets, _ := s.repo.ListDatasets(c.Request.Context(), tr.ProjectID)
+		if len(datasets) > 0 {
+			dsID = datasets[0].ID
+		}
+	}
+	var tools []string
+	for _, o := range tr.Observations {
+		if o.Type == "TOOL" {
+			tools = append(tools, o.Name)
+		}
+	}
+	expOut := req.ExpectedOutput
+	if expOut == "" {
+		expOut = tr.Output
+	}
+	item := domain.DatasetItem{
+		ID:                 "item_" + uuid.NewString()[:8],
+		DatasetID:          dsID,
+		Input:              tr.Input,
+		ExpectedOutput:     expOut,
+		ExpectedTrajectory: tools,
+		Metadata:           map[string]any{"promoted_from_agent": tr.AgentVersion, "had_loop": tr.HasLoop},
+		SourceTraceID:      tr.ID,
+		CreatedAt:          time.Now().UTC(),
+	}
+	if err := s.repo.CreateDatasetItem(c.Request.Context(), &item); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"promoted_to": "dataset", "item": item})
+}
+
+// --- Datasets ---
+
+func (s *Server) handleListDatasets(c *gin.Context) {
+	list, err := s.repo.ListDatasets(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.Dataset{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateDataset(c *gin.Context) {
+	var ds domain.Dataset
+	if err := c.ShouldBindJSON(&ds); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if ds.ID == "" {
+		ds.ID = "ds_" + uuid.NewString()[:8]
+	}
+	ds.ProjectID = s.projectID(c)
+	if ds.Version == "" {
+		ds.Version = "v1.0"
+	}
+	now := time.Now().UTC()
+	ds.CreatedAt = now
+	ds.UpdatedAt = now
+	if err := s.repo.CreateDataset(c.Request.Context(), &ds); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, ds)
+}
+
+func (s *Server) handleGetDataset(c *gin.Context) {
+	ds, err := s.repo.GetDataset(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "dataset not found"})
+		return
+	}
+	items, _ := s.repo.ListDatasetItems(c.Request.Context(), ds.ID)
+	c.JSON(http.StatusOK, gin.H{"dataset": ds, "items": items})
+}
+
+func (s *Server) handleDeleteDataset(c *gin.Context) {
+	if err := s.repo.DeleteDataset(c.Request.Context(), c.Param("id")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (s *Server) handleListDatasetItems(c *gin.Context) {
+	items, err := s.repo.ListDatasetItems(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []domain.DatasetItem{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (s *Server) handleCreateDatasetItem(c *gin.Context) {
+	var item domain.DatasetItem
+	if err := c.ShouldBindJSON(&item); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if item.ID == "" {
+		item.ID = "item_" + uuid.NewString()[:8]
+	}
+	item.DatasetID = c.Param("id")
+	item.CreatedAt = time.Now().UTC()
+	if err := s.repo.CreateDatasetItem(c.Request.Context(), &item); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteDatasetItem(c *gin.Context) {
+	if err := s.repo.DeleteDatasetItem(c.Request.Context(), c.Param("itemId")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (s *Server) handleImportDatasetItems(c *gin.Context) {
+	var req struct {
+		JSONL string `json:"jsonl"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	dsID := c.Param("id")
+	scanner := bufio.NewScanner(strings.NewReader(req.JSONL))
+	imported := 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var item domain.DatasetItem
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			continue
+		}
+		if item.Input == "" {
+			continue
+		}
+		item.ID = "item_" + uuid.NewString()[:8]
+		item.DatasetID = dsID
+		item.CreatedAt = time.Now().UTC()
+		if err := s.repo.CreateDatasetItem(c.Request.Context(), &item); err == nil {
+			imported++
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"imported_count": imported})
+}
+
+// --- Evaluators ---
+
+func (s *Server) handleListEvaluators(c *gin.Context) {
+	list, err := s.repo.ListEvaluators(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.Evaluator{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateEvaluator(c *gin.Context) {
+	var ev domain.Evaluator
+	if err := c.ShouldBindJSON(&ev); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if ev.ID == "" {
+		ev.ID = "ev_" + uuid.NewString()[:8]
+	}
+	ev.ProjectID = s.projectID(c)
+	if ev.PassThreshold == 0 {
+		ev.PassThreshold = 0.75
+	}
+	ev.Enabled = true
+	ev.CreatedAt = time.Now().UTC()
+	if err := s.repo.CreateEvaluator(c.Request.Context(), &ev); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, ev)
+}
+
+func (s *Server) handleUpdateEvaluator(c *gin.Context) {
+	var ev domain.Evaluator
+	if err := c.ShouldBindJSON(&ev); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ev.ID = c.Param("id")
+	ev.ProjectID = s.projectID(c)
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if err := s.repo.UpdateEvaluator(c.Request.Context(), &ev); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, ev)
+}
+
+func (s *Server) handleDeleteEvaluator(c *gin.Context) {
+	if err := s.repo.DeleteEvaluator(c.Request.Context(), c.Param("id")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (s *Server) handleEvaluatorDryRun(c *gin.Context) {
+	ev, err := s.repo.GetEvaluator(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "evaluator not found"})
+		return
+	}
+	var req struct {
+		Input              string   `json:"input"`
+		ActualOutput       string   `json:"actual_output"`
+		ExpectedOutput     string   `json:"expected_output"`
+		ExpectedTrajectory []string `json:"expected_trajectory"`
+		ActualTools        []string `json:"actual_tools"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	var obs []domain.Observation
+	for i, tn := range req.ActualTools {
+		obs = append(obs, domain.Observation{
+			ID: fmt.Sprintf("dry_%d", i), Type: "TOOL", Name: tn, Status: "OK",
+			Input: `{"dry_run": true}`, Output: req.ExpectedOutput,
+		})
+	}
+	judgeCfg, _ := s.repo.GetJudgeSettings(c.Request.Context())
+	sc := s.engine.Evaluate(c.Request.Context(), ev, evaluator.EvalInput{
+		ProjectID:          ev.ProjectID,
+		Observations:       obs,
+		Input:              req.Input,
+		ActualOutput:       req.ActualOutput,
+		ExpectedOutput:     req.ExpectedOutput,
+		ExpectedTrajectory: req.ExpectedTrajectory,
+		Source:             "DRY_RUN",
+	}, judgeCfg)
+	c.JSON(http.StatusOK, sc)
+}
+
+// --- Targets ---
+
+func (s *Server) handleListTargets(c *gin.Context) {
+	list, err := s.repo.ListTargets(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.AgentTarget{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateTarget(c *gin.Context) {
+	var t domain.AgentTarget
+	if err := c.ShouldBindJSON(&t); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if t.ID == "" {
+		t.ID = "tgt_" + uuid.NewString()[:8]
+	}
+	t.ProjectID = s.projectID(c)
+	t.CreatedAt = time.Now().UTC()
+	if err := s.repo.CreateTarget(c.Request.Context(), &t); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, t)
+}
+
+func (s *Server) handleUpdateTarget(c *gin.Context) {
+	var t domain.AgentTarget
+	if err := c.ShouldBindJSON(&t); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	t.ID = c.Param("id")
+	t.ProjectID = s.projectID(c)
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now().UTC()
+	}
+	if err := s.repo.UpdateTarget(c.Request.Context(), &t); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+func (s *Server) handleDeleteTarget(c *gin.Context) {
+	if err := s.repo.DeleteTarget(c.Request.Context(), c.Param("id")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+// --- Experiments ---
+
+func (s *Server) handleListExperiments(c *gin.Context) {
+	list, err := s.repo.ListExperiments(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.Experiment{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateExperiment(c *gin.Context) {
+	var req struct {
+		Name          string   `json:"name"`
+		Description   string   `json:"description"`
+		DatasetID     string   `json:"dataset_id"`
+		TargetID      string   `json:"target_id"`
+		EvaluatorIDs  []string `json:"evaluator_ids"`
+		TrialsPerItem int      `json:"trials_per_item"`
+		AutoRun       bool     `json:"auto_run"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ds, err := s.repo.GetDataset(c.Request.Context(), req.DatasetID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "dataset not found"})
+		return
+	}
+	tgt, err := s.repo.GetTarget(c.Request.Context(), req.TargetID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "target not found"})
+		return
+	}
+	trials := req.TrialsPerItem
+	if trials <= 0 {
+		trials = 1
+	}
+	if trials > 5 {
+		trials = 5
+	}
+	exp := domain.Experiment{
+		ID:            "exp_" + uuid.NewString()[:8],
+		ProjectID:     s.projectID(c),
+		Name:          req.Name,
+		Description:   req.Description,
+		DatasetID:     ds.ID,
+		DatasetName:   ds.Name,
+		TargetID:      tgt.ID,
+		TargetName:    tgt.Name,
+		PromptVersion: tgt.PromptVersion,
+		EvaluatorIDs:  req.EvaluatorIDs,
+		TrialsPerItem: trials,
+		Concurrency:   4,
+		Status:        "PENDING",
+		TotalRuns:     ds.ItemCount * trials,
+		CreatedAt:     time.Now().UTC(),
+	}
+	if err := s.repo.CreateExperiment(c.Request.Context(), &exp); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if req.AutoRun {
+		s.expRunner.StartAsync(exp.ID)
+	}
+	c.JSON(http.StatusCreated, exp)
+}
+
+func (s *Server) handleGetExperiment(c *gin.Context) {
+	exp, err := s.repo.GetExperiment(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "experiment not found"})
+		return
+	}
+	c.JSON(http.StatusOK, exp)
+}
+
+func (s *Server) handleDeleteExperiment(c *gin.Context) {
+	if err := s.repo.DeleteExperiment(c.Request.Context(), c.Param("id")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (s *Server) handleRunExperiment(c *gin.Context) {
+	expID := c.Param("id")
+	if _, err := s.repo.GetExperiment(c.Request.Context(), expID); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "experiment not found"})
+		return
+	}
+	if c.Query("sync") == "true" {
+		if err := s.expRunner.RunSync(c.Request.Context(), expID, false); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		exp, _ := s.repo.GetExperiment(c.Request.Context(), expID)
+		c.JSON(http.StatusOK, exp)
+		return
+	}
+	s.expRunner.StartAsync(expID)
+	c.JSON(http.StatusAccepted, gin.H{"experiment_id": expID, "status": "RUNNING"})
+}
+
+func (s *Server) handleStreamExperiment(c *gin.Context) {
+	expID := c.Param("id")
+	exp, err := s.repo.GetExperiment(c.Request.Context(), expID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "experiment not found"})
+		return
+	}
+	ch, unsub := s.expRunner.Subscribe(expID)
+	defer unsub()
+
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+
+	// Send initial snapshot immediately
+	initEvt := runner.SSEEvent{
+		ExperimentID: exp.ID, Status: exp.Status, CompletedRuns: exp.CompletedRuns, TotalRuns: exp.TotalRuns, Summary: exp.Summary,
+	}
+	c.SSEvent("progress", initEvt)
+	c.Writer.Flush()
+	if exp.Status == "COMPLETED" || exp.Status == "FAILED" {
+		return
+	}
+
+	c.Stream(func(w io.Writer) bool {
+		select {
+		case evt, ok := <-ch:
+			if !ok {
+				return false
+			}
+			c.SSEvent("progress", evt)
+			return evt.Status != "COMPLETED" && evt.Status != "FAILED"
+		case <-c.Request.Context().Done():
+			return false
+		case <-time.After(25 * time.Second):
+			return false
+		}
+	})
+}
+
+func (s *Server) handleListExperimentRuns(c *gin.Context) {
+	runs, err := s.repo.ListExperimentRuns(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if runs == nil {
+		runs = []domain.ExperimentRun{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": runs})
+}
+
+func (s *Server) handleCompareExperiments(c *gin.Context) {
+	idsParam := c.Query("ids")
+	parts := strings.Split(idsParam, ",")
+	if len(parts) < 2 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide ?ids=baseline_id,candidate_id"})
+		return
+	}
+	res, err := s.expRunner.CompareExperiments(c.Request.Context(), strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (s *Server) handleGateCheck(c *gin.Context) {
+	exp, err := s.repo.GetExperiment(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "experiment not found"})
+		return
+	}
+	var req struct {
+		Rules []domain.GateRule `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Rules) == 0 {
+		req.Rules = []domain.GateRule{
+			{Metric: "pass_at_1", Operator: ">=", Value: 0.80},
+			{Metric: "pass_power_k", Operator: ">=", Value: 0.65},
+			{Metric: "loop_detection", Operator: ">=", Value: 0.95},
+			{Metric: "pii_guard", Operator: ">=", Value: 1.0},
+		}
+	}
+	res := runner.EvaluateGate(exp, req.Rules)
+	c.JSON(http.StatusOK, res)
+}
+
+// --- Scores & Annotations ---
+
+func (s *Server) handleCreateScore(c *gin.Context) {
+	var sc domain.Score
+	if err := c.ShouldBindJSON(&sc); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if sc.ID == "" {
+		sc.ID = "sc_" + uuid.NewString()[:10]
+	}
+	sc.ProjectID = s.projectID(c)
+	if sc.DataType == "" {
+		sc.DataType = "NUMERIC"
+	}
+	if sc.Source == "" {
+		sc.Source = "HUMAN"
+	}
+	sc.CreatedAt = time.Now().UTC()
+	if err := s.repo.SaveScore(c.Request.Context(), &sc); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, sc)
+}
+
+func (s *Server) handleListAnnotationQueues(c *gin.Context) {
+	list, err := s.repo.ListAnnotationQueues(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.AnnotationQueue{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateAnnotationQueue(c *gin.Context) {
+	var q domain.AnnotationQueue
+	if err := c.ShouldBindJSON(&q); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if q.ID == "" {
+		q.ID = "aq_" + uuid.NewString()[:8]
+	}
+	q.ProjectID = s.projectID(c)
+	if len(q.RubricMetrics) == 0 {
+		q.RubricMetrics = []string{"task_completion", "faithfulness", "policy_compliance"}
+	}
+	q.CreatedAt = time.Now().UTC()
+	if err := s.repo.CreateAnnotationQueue(c.Request.Context(), &q); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, q)
+}
+
+func (s *Server) handleListAnnotationTasks(c *gin.Context) {
+	tasks, err := s.repo.ListAnnotationTasks(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	for i := range tasks {
+		if tr, err := s.repo.GetTrace(c.Request.Context(), tasks[i].TraceID); err == nil {
+			tasks[i].Trace = tr
+		}
+	}
+	if tasks == nil {
+		tasks = []domain.AnnotationTask{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": tasks})
+}
+
+func (s *Server) handleSubmitAnnotationTask(c *gin.Context) {
+	task, err := s.repo.GetAnnotationTask(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "annotation task not found"})
+		return
+	}
+	var req struct {
+		Status            string             `json:"status"` // COMPLETED | SKIPPED
+		RubricScores      map[string]float64 `json:"rubric_scores"`
+		Passed            bool               `json:"passed"`
+		CorrectedOutput   string             `json:"corrected_output"`
+		Notes             string             `json:"notes"`
+		PromoteDatasetID  string             `json:"promote_dataset_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	now := time.Now().UTC()
+	if req.Status == "" {
+		req.Status = "COMPLETED"
+	}
+	task.Status = req.Status
+	task.RubricScores = req.RubricScores
+	task.Passed = req.Passed
+	task.CorrectedOutput = req.CorrectedOutput
+	task.Notes = req.Notes
+	task.PromotedDatasetID = req.PromoteDatasetID
+	task.CompletedAt = &now
+	if err := s.repo.UpdateAnnotationTask(c.Request.Context(), task); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	if task.Status == "COMPLETED" {
+		pid := s.projectID(c)
+		for metricKey, val := range req.RubricScores {
+			_ = s.repo.SaveScore(c.Request.Context(), &domain.Score{
+				ID:           "sc_h_" + uuid.NewString()[:8],
+				ProjectID:    pid,
+				TraceID:      task.TraceID,
+				Name:         metricKey,
+				DataType:     "NUMERIC",
+				ValueNumeric: val,
+				Passed:       val >= 0.7 || req.Passed,
+				Reasoning:    req.Notes,
+				Source:       "HUMAN",
+				Author:       "human_reviewer",
+				CreatedAt:    now,
+			})
+		}
+		if req.PromoteDatasetID != "" {
+			if tr, err := s.repo.GetTrace(c.Request.Context(), task.TraceID); err == nil {
+				var tools []string
+				for _, o := range tr.Observations {
+					if o.Type == "TOOL" {
+						tools = append(tools, o.Name)
+					}
+				}
+				expOut := req.CorrectedOutput
+				if expOut == "" {
+					expOut = tr.Output
+				}
+				_ = s.repo.CreateDatasetItem(c.Request.Context(), &domain.DatasetItem{
+					ID:                 "item_" + uuid.NewString()[:8],
+					DatasetID:          req.PromoteDatasetID,
+					Input:              tr.Input,
+					ExpectedOutput:     expOut,
+					ExpectedTrajectory: tools,
+					Metadata:           map[string]any{"source": "annotation_queue", "notes": req.Notes},
+					SourceTraceID:      tr.ID,
+					CreatedAt:          now,
+				})
+			}
+		}
+	}
+	c.JSON(http.StatusOK, task)
+}
+
+// --- Online Eval Rules ---
+
+func (s *Server) handleListOnlineRules(c *gin.Context) {
+	list, err := s.repo.ListOnlineRules(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []domain.OnlineEvalRule{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+func (s *Server) handleCreateOnlineRule(c *gin.Context) {
+	var r domain.OnlineEvalRule
+	if err := c.ShouldBindJSON(&r); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if r.ID == "" {
+		r.ID = "rule_" + uuid.NewString()[:8]
+	}
+	r.ProjectID = s.projectID(c)
+	if r.SampleRate <= 0 {
+		r.SampleRate = 1.0
+	}
+	if r.AlertThreshold == 0 {
+		r.AlertThreshold = 0.75
+	}
+	r.CreatedAt = time.Now().UTC()
+	if err := s.repo.CreateOnlineRule(c.Request.Context(), &r); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, r)
+}
+
+func (s *Server) handleUpdateOnlineRule(c *gin.Context) {
+	var r domain.OnlineEvalRule
+	if err := c.ShouldBindJSON(&r); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	r.ID = c.Param("id")
+	r.ProjectID = s.projectID(c)
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now().UTC()
+	}
+	if err := s.repo.UpdateOnlineRule(c.Request.Context(), &r); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
+func (s *Server) handleDeleteOnlineRule(c *gin.Context) {
+	if err := s.repo.DeleteOnlineRule(c.Request.Context(), c.Param("id")); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+// --- Judge Settings ---
+
+func (s *Server) handleGetJudgeSettings(c *gin.Context) {
+	st, err := s.repo.GetJudgeSettings(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	// Never return raw API key back in plain text
+	masked := *st
+	masked.APIKey = ""
+	c.JSON(http.StatusOK, masked)
+}
+
+func (s *Server) handleUpdateJudgeSettings(c *gin.Context) {
+	existing, _ := s.repo.GetJudgeSettings(c.Request.Context())
+	var req domain.JudgeSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.APIKey == "" && existing != nil && req.HasAPIKey {
+		req.APIKey = existing.APIKey
+	}
+	if err := s.repo.SaveJudgeSettings(c.Request.Context(), &req); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	req.APIKey = ""
+	c.JSON(http.StatusOK, req)
+}

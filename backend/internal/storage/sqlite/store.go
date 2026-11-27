@@ -1,0 +1,1198 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"agenteval-platform/internal/domain"
+	_ "modernc.org/sqlite"
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+func NewStore(dbPath string) (*Store, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", dbPath)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	ddl := `
+CREATE TABLE IF NOT EXISTS projects (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS traces (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	session_id TEXT DEFAULT '',
+	user_id TEXT DEFAULT '',
+	name TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'OK',
+	input TEXT DEFAULT '',
+	output TEXT DEFAULT '',
+	metadata_json TEXT DEFAULT '{}',
+	tags_json TEXT DEFAULT '[]',
+	total_latency_ms INTEGER DEFAULT 0,
+	ttft_ms INTEGER DEFAULT 0,
+	input_tokens INTEGER DEFAULT 0,
+	output_tokens INTEGER DEFAULT 0,
+	total_tokens INTEGER DEFAULT 0,
+	total_cost_usd REAL DEFAULT 0,
+	span_count INTEGER DEFAULT 0,
+	tool_call_count INTEGER DEFAULT 0,
+	has_loop INTEGER DEFAULT 0,
+	agent_version TEXT DEFAULT '',
+	release TEXT DEFAULT '',
+	started_at DATETIME NOT NULL,
+	ended_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traces_proj_time ON traces(project_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS observations (
+	id TEXT PRIMARY KEY,
+	trace_id TEXT NOT NULL,
+	parent_observation_id TEXT DEFAULT '',
+	project_id TEXT NOT NULL,
+	type TEXT NOT NULL,
+	name TEXT NOT NULL,
+	model TEXT DEFAULT '',
+	provider TEXT DEFAULT '',
+	input TEXT DEFAULT '',
+	output TEXT DEFAULT '',
+	attributes_json TEXT DEFAULT '{}',
+	status TEXT NOT NULL DEFAULT 'OK',
+	status_message TEXT DEFAULT '',
+	start_time DATETIME NOT NULL,
+	end_time DATETIME NOT NULL,
+	latency_ms INTEGER DEFAULT 0,
+	ttft_ms INTEGER DEFAULT 0,
+	input_tokens INTEGER DEFAULT 0,
+	output_tokens INTEGER DEFAULT 0,
+	cached_tokens INTEGER DEFAULT 0,
+	reasoning_tokens INTEGER DEFAULT 0,
+	cost_usd REAL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_obs_trace ON observations(trace_id, start_time ASC);
+
+CREATE TABLE IF NOT EXISTS scores (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	trace_id TEXT NOT NULL,
+	observation_id TEXT DEFAULT '',
+	experiment_id TEXT DEFAULT '',
+	experiment_run_id TEXT DEFAULT '',
+	evaluator_id TEXT DEFAULT '',
+	name TEXT NOT NULL,
+	data_type TEXT NOT NULL DEFAULT 'NUMERIC',
+	value_numeric REAL DEFAULT 0,
+	value_string TEXT DEFAULT '',
+	passed INTEGER DEFAULT 0,
+	reasoning TEXT DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'AUTO_RULE',
+	author TEXT DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scores_trace ON scores(trace_id);
+CREATE INDEX IF NOT EXISTS idx_scores_exp ON scores(experiment_id);
+
+CREATE TABLE IF NOT EXISTS datasets (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	version TEXT DEFAULT 'v1.0',
+	tags_json TEXT DEFAULT '[]',
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dataset_items (
+	id TEXT PRIMARY KEY,
+	dataset_id TEXT NOT NULL,
+	input TEXT NOT NULL,
+	expected_output TEXT DEFAULT '',
+	expected_trajectory_json TEXT DEFAULT '[]',
+	metadata_json TEXT DEFAULT '{}',
+	source_trace_id TEXT DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ds_items ON dataset_items(dataset_id);
+
+CREATE TABLE IF NOT EXISTS evaluators (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	metric_key TEXT NOT NULL,
+	category TEXT NOT NULL,
+	type TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	config_json TEXT DEFAULT '{}',
+	pass_threshold REAL DEFAULT 0.7,
+	enabled INTEGER DEFAULT 1,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_targets (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	type TEXT NOT NULL,
+	endpoint_url TEXT DEFAULT '',
+	model TEXT DEFAULT '',
+	prompt_version TEXT DEFAULT 'v1.0',
+	system_prompt TEXT DEFAULT '',
+	config_json TEXT DEFAULT '{}',
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS experiments (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	dataset_id TEXT NOT NULL,
+	dataset_name TEXT DEFAULT '',
+	target_id TEXT NOT NULL,
+	target_name TEXT DEFAULT '',
+	prompt_version TEXT DEFAULT '',
+	evaluator_ids_json TEXT DEFAULT '[]',
+	trials_per_item INTEGER DEFAULT 1,
+	concurrency INTEGER DEFAULT 4,
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	total_runs INTEGER DEFAULT 0,
+	completed_runs INTEGER DEFAULT 0,
+	summary_json TEXT DEFAULT '{}',
+	created_at DATETIME NOT NULL,
+	completed_at DATETIME
+);
+
+CREATE TABLE IF NOT EXISTS experiment_runs (
+	id TEXT PRIMARY KEY,
+	experiment_id TEXT NOT NULL,
+	dataset_item_id TEXT NOT NULL,
+	trial_index INTEGER DEFAULT 1,
+	trace_id TEXT DEFAULT '',
+	input TEXT DEFAULT '',
+	expected_output TEXT DEFAULT '',
+	actual_output TEXT DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'OK',
+	passed INTEGER DEFAULT 0,
+	latency_ms INTEGER DEFAULT 0,
+	cost_usd REAL DEFAULT 0,
+	tokens INTEGER DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exp_runs ON experiment_runs(experiment_id);
+
+CREATE TABLE IF NOT EXISTS annotation_queues (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	rubric_metrics_json TEXT DEFAULT '[]',
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS annotation_tasks (
+	id TEXT PRIMARY KEY,
+	queue_id TEXT NOT NULL,
+	trace_id TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	assignee TEXT DEFAULT 'reviewer',
+	rubric_scores_json TEXT DEFAULT '{}',
+	passed INTEGER DEFAULT 0,
+	corrected_output TEXT DEFAULT '',
+	notes TEXT DEFAULT '',
+	promoted_dataset_id TEXT DEFAULT '',
+	created_at DATETIME NOT NULL,
+	completed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_annot_queue ON annotation_tasks(queue_id);
+
+CREATE TABLE IF NOT EXISTS online_eval_rules (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	enabled INTEGER DEFAULT 1,
+	sample_rate REAL DEFAULT 1.0,
+	filter_agent_version TEXT DEFAULT '',
+	filter_status TEXT DEFAULT '',
+	evaluator_ids_json TEXT DEFAULT '[]',
+	alert_threshold REAL DEFAULT 0.7,
+	hit_count INTEGER DEFAULT 0,
+	alert_count INTEGER DEFAULT 0,
+	last_triggered_at DATETIME,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv_settings (
+	key TEXT PRIMARY KEY,
+	value_json TEXT NOT NULL
+);
+`
+	_, err := s.db.Exec(ddl)
+	return err
+}
+
+func marshalJSON(v any, fallback string) string {
+	if v == nil {
+		return fallback
+	}
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return fallback
+	}
+	return string(b)
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// --- Projects ---
+
+func (s *Store) EnsureDefaultProject(ctx context.Context) (*domain.Project, error) {
+	projects, err := s.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(projects) > 0 {
+		return &projects[0], nil
+	}
+	p := &domain.Project{
+		ID:          "proj_default",
+		Name:        "AgentEval Studio (Default)",
+		Description: "AI Agent 评测、Trace 可观测与回归测试默认项目",
+		CreatedAt:   time.Now().UTC(),
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO projects (id, name, description, created_at) VALUES (?, ?, ?, ?)`,
+		p.ID, p.Name, p.Description, p.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, created_at FROM projects ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Project
+	for rows.Next() {
+		var p domain.Project
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		res = append(res, p)
+	}
+	return res, nil
+}
+
+// --- Traces & Observations ---
+
+func (s *Store) SaveTrace(ctx context.Context, t *domain.Trace) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO traces (
+	id, project_id, session_id, user_id, name, status, input, output,
+	metadata_json, tags_json, total_latency_ms, ttft_ms,
+	input_tokens, output_tokens, total_tokens, total_cost_usd,
+	span_count, tool_call_count, has_loop, agent_version, release,
+	started_at, ended_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ProjectID, t.SessionID, t.UserID, t.Name, t.Status, t.Input, t.Output,
+		marshalJSON(t.Metadata, "{}"), marshalJSON(t.Tags, "[]"),
+		t.TotalLatencyMs, t.TTFTMs, t.InputTokens, t.OutputTokens, t.TotalTokens, t.TotalCostUSD,
+		t.SpanCount, t.ToolCallCount, boolToInt(t.HasLoop), t.AgentVersion, t.Release,
+		t.StartedAt, t.EndedAt,
+	)
+	return err
+}
+
+func (s *Store) SaveObservations(ctx context.Context, obs []domain.Observation) error {
+	if len(obs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT OR REPLACE INTO observations (
+	id, trace_id, parent_observation_id, project_id, type, name, model, provider,
+	input, output, attributes_json, status, status_message,
+	start_time, end_time, latency_ms, ttft_ms,
+	input_tokens, output_tokens, cached_tokens, reasoning_tokens, cost_usd
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, o := range obs {
+		_, err := stmt.ExecContext(ctx,
+			o.ID, o.TraceID, o.ParentObservationID, o.ProjectID, o.Type, o.Name, o.Model, o.Provider,
+			o.Input, o.Output, marshalJSON(o.Attributes, "{}"), o.Status, o.StatusMessage,
+			o.StartTime, o.EndTime, o.LatencyMs, o.TTFTMs,
+			o.InputTokens, o.OutputTokens, o.CachedTokens, o.ReasoningTokens, o.CostUSD,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListTraces(ctx context.Context, f domain.TraceFilter) ([]domain.Trace, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.ProjectID != "" {
+		where = append(where, "project_id = ?")
+		args = append(args, f.ProjectID)
+	}
+	if f.Status != "" {
+		where = append(where, "status = ?")
+		args = append(args, f.Status)
+	}
+	if f.AgentVersion != "" {
+		where = append(where, "agent_version = ?")
+		args = append(args, f.AgentVersion)
+	}
+	if f.HasLoop != nil {
+		where = append(where, "has_loop = ?")
+		args = append(args, boolToInt(*f.HasLoop))
+	}
+	if f.Search != "" {
+		like := "%" + f.Search + "%"
+		where = append(where, "(name LIKE ? OR input LIKE ? OR output LIKE ? OR id LIKE ? OR session_id LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	if f.ToolName != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM observations o WHERE o.trace_id = traces.id AND o.type = 'TOOL' AND o.name LIKE ?)")
+		args = append(args, "%"+f.ToolName+"%")
+	}
+
+	whereSQL := strings.Join(where, " AND ")
+	var total int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM traces WHERE "+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	q := fmt.Sprintf(`
+SELECT id, project_id, session_id, user_id, name, status, input, output,
+	metadata_json, tags_json, total_latency_ms, ttft_ms,
+	input_tokens, output_tokens, total_tokens, total_cost_usd,
+	span_count, tool_call_count, has_loop, agent_version, release,
+	started_at, ended_at
+FROM traces WHERE %s ORDER BY started_at DESC LIMIT ? OFFSET ?`, whereSQL)
+	args = append(args, limit, f.Offset)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var traces []domain.Trace
+	for rows.Next() {
+		t, err := scanTrace(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		traces = append(traces, t)
+	}
+	for i := range traces {
+		scores, _ := s.ListScoresByTrace(ctx, traces[i].ID)
+		traces[i].Scores = scores
+	}
+	return traces, total, nil
+}
+
+func scanTrace(scanner interface{ Scan(...any) error }) (domain.Trace, error) {
+	var t domain.Trace
+	var metaJSON, tagsJSON string
+	var hasLoop int
+	err := scanner.Scan(
+		&t.ID, &t.ProjectID, &t.SessionID, &t.UserID, &t.Name, &t.Status, &t.Input, &t.Output,
+		&metaJSON, &tagsJSON, &t.TotalLatencyMs, &t.TTFTMs,
+		&t.InputTokens, &t.OutputTokens, &t.TotalTokens, &t.TotalCostUSD,
+		&t.SpanCount, &t.ToolCallCount, &hasLoop, &t.AgentVersion, &t.Release,
+		&t.StartedAt, &t.EndedAt,
+	)
+	if err != nil {
+		return t, err
+	}
+	t.HasLoop = hasLoop == 1
+	_ = json.Unmarshal([]byte(metaJSON), &t.Metadata)
+	_ = json.Unmarshal([]byte(tagsJSON), &t.Tags)
+	if t.Metadata == nil {
+		t.Metadata = map[string]any{}
+	}
+	if t.Tags == nil {
+		t.Tags = []string{}
+	}
+	return t, nil
+}
+
+func (s *Store) GetTrace(ctx context.Context, id string) (*domain.Trace, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, session_id, user_id, name, status, input, output,
+	metadata_json, tags_json, total_latency_ms, ttft_ms,
+	input_tokens, output_tokens, total_tokens, total_cost_usd,
+	span_count, tool_call_count, has_loop, agent_version, release,
+	started_at, ended_at
+FROM traces WHERE id = ?`, id)
+	t, err := scanTrace(row)
+	if err != nil {
+		return nil, err
+	}
+	obs, err := s.ListObservationsByTrace(ctx, id)
+	if err == nil {
+		t.Observations = obs
+	}
+	scores, err := s.ListScoresByTrace(ctx, id)
+	if err == nil {
+		t.Scores = scores
+	}
+	return &t, nil
+}
+
+func (s *Store) ListObservationsByTrace(ctx context.Context, traceID string) ([]domain.Observation, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, trace_id, parent_observation_id, project_id, type, name, model, provider,
+	input, output, attributes_json, status, status_message,
+	start_time, end_time, latency_ms, ttft_ms,
+	input_tokens, output_tokens, cached_tokens, reasoning_tokens, cost_usd
+FROM observations WHERE trace_id = ? ORDER BY start_time ASC`, traceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Observation
+	for rows.Next() {
+		var o domain.Observation
+		var attrJSON string
+		if err := rows.Scan(
+			&o.ID, &o.TraceID, &o.ParentObservationID, &o.ProjectID, &o.Type, &o.Name, &o.Model, &o.Provider,
+			&o.Input, &o.Output, &attrJSON, &o.Status, &o.StatusMessage,
+			&o.StartTime, &o.EndTime, &o.LatencyMs, &o.TTFTMs,
+			&o.InputTokens, &o.OutputTokens, &o.CachedTokens, &o.ReasoningTokens, &o.CostUSD,
+		); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(attrJSON), &o.Attributes)
+		if o.Attributes == nil {
+			o.Attributes = map[string]any{}
+		}
+		res = append(res, o)
+	}
+	return res, nil
+}
+
+// --- Scores ---
+
+func (s *Store) SaveScore(ctx context.Context, sc *domain.Score) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO scores (
+	id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sc.ID, sc.ProjectID, sc.TraceID, sc.ObservationID, sc.ExperimentID, sc.ExperimentRunID, sc.EvaluatorID,
+		sc.Name, sc.DataType, sc.ValueNumeric, sc.ValueString, boolToInt(sc.Passed), sc.Reasoning, sc.Source, sc.Author, sc.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) queryScores(ctx context.Context, query string, args ...any) ([]domain.Score, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Score
+	for rows.Next() {
+		var sc domain.Score
+		var passed int
+		if err := rows.Scan(
+			&sc.ID, &sc.ProjectID, &sc.TraceID, &sc.ObservationID, &sc.ExperimentID, &sc.ExperimentRunID, &sc.EvaluatorID,
+			&sc.Name, &sc.DataType, &sc.ValueNumeric, &sc.ValueString, &passed, &sc.Reasoning, &sc.Source, &sc.Author, &sc.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		sc.Passed = passed == 1
+		res = append(res, sc)
+	}
+	return res, nil
+}
+
+func (s *Store) ListScoresByTrace(ctx context.Context, traceID string) ([]domain.Score, error) {
+	return s.queryScores(ctx, `
+SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+FROM scores WHERE trace_id = ? ORDER BY created_at DESC`, traceID)
+}
+
+func (s *Store) ListScoresByExperiment(ctx context.Context, experimentID string) ([]domain.Score, error) {
+	return s.queryScores(ctx, `
+SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+FROM scores WHERE experiment_id = ? ORDER BY created_at DESC`, experimentID)
+}
+
+func (s *Store) ListAllScores(ctx context.Context, projectID string) ([]domain.Score, error) {
+	if projectID == "" {
+		return s.queryScores(ctx, `
+SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+FROM scores ORDER BY created_at DESC`)
+	}
+	return s.queryScores(ctx, `
+SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+FROM scores WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+}
+
+// --- Datasets ---
+
+func (s *Store) CreateDataset(ctx context.Context, ds *domain.Dataset) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO datasets (id, project_id, name, description, version, tags_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ds.ID, ds.ProjectID, ds.Name, ds.Description, ds.Version, marshalJSON(ds.Tags, "[]"), ds.CreatedAt, ds.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListDatasets(ctx context.Context, projectID string) ([]domain.Dataset, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT d.id, d.project_id, d.name, d.description, d.version, d.tags_json, d.created_at, d.updated_at,
+	(SELECT COUNT(*) FROM dataset_items i WHERE i.dataset_id = d.id) as item_count
+FROM datasets d WHERE d.project_id = ? ORDER BY d.created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Dataset
+	for rows.Next() {
+		var d domain.Dataset
+		var tagsJSON string
+		if err := rows.Scan(&d.ID, &d.ProjectID, &d.Name, &d.Description, &d.Version, &tagsJSON, &d.CreatedAt, &d.UpdatedAt, &d.ItemCount); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tagsJSON), &d.Tags)
+		if d.Tags == nil {
+			d.Tags = []string{}
+		}
+		res = append(res, d)
+	}
+	return res, nil
+}
+
+func (s *Store) GetDataset(ctx context.Context, id string) (*domain.Dataset, error) {
+	var d domain.Dataset
+	var tagsJSON string
+	err := s.db.QueryRowContext(ctx, `
+SELECT d.id, d.project_id, d.name, d.description, d.version, d.tags_json, d.created_at, d.updated_at,
+	(SELECT COUNT(*) FROM dataset_items i WHERE i.dataset_id = d.id)
+FROM datasets d WHERE d.id = ?`, id).Scan(
+		&d.ID, &d.ProjectID, &d.Name, &d.Description, &d.Version, &tagsJSON, &d.CreatedAt, &d.UpdatedAt, &d.ItemCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(tagsJSON), &d.Tags)
+	if d.Tags == nil {
+		d.Tags = []string{}
+	}
+	return &d, nil
+}
+
+func (s *Store) DeleteDataset(ctx context.Context, id string) error {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM dataset_items WHERE dataset_id = ?`, id)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM datasets WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) CreateDatasetItem(ctx context.Context, item *domain.DatasetItem) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO dataset_items (id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.DatasetID, item.Input, item.ExpectedOutput,
+		marshalJSON(item.ExpectedTrajectory, "[]"), marshalJSON(item.Metadata, "{}"),
+		item.SourceTraceID, item.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListDatasetItems(ctx context.Context, datasetID string) ([]domain.DatasetItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at
+FROM dataset_items WHERE dataset_id = ? ORDER BY created_at ASC`, datasetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.DatasetItem
+	for rows.Next() {
+		var it domain.DatasetItem
+		var trajJSON, metaJSON string
+		if err := rows.Scan(&it.ID, &it.DatasetID, &it.Input, &it.ExpectedOutput, &trajJSON, &metaJSON, &it.SourceTraceID, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(trajJSON), &it.ExpectedTrajectory)
+		_ = json.Unmarshal([]byte(metaJSON), &it.Metadata)
+		if it.ExpectedTrajectory == nil {
+			it.ExpectedTrajectory = []string{}
+		}
+		if it.Metadata == nil {
+			it.Metadata = map[string]any{}
+		}
+		res = append(res, it)
+	}
+	return res, nil
+}
+
+func (s *Store) DeleteDatasetItem(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM dataset_items WHERE id = ?`, id)
+	return err
+}
+
+// --- Evaluators ---
+
+func (s *Store) CreateEvaluator(ctx context.Context, ev *domain.Evaluator) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO evaluators (id, project_id, name, metric_key, category, type, description, config_json, pass_threshold, enabled, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.ID, ev.ProjectID, ev.Name, ev.MetricKey, ev.Category, ev.Type, ev.Description,
+		marshalJSON(ev.Config, "{}"), ev.PassThreshold, boolToInt(ev.Enabled), ev.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateEvaluator(ctx context.Context, ev *domain.Evaluator) error {
+	return s.CreateEvaluator(ctx, ev)
+}
+
+func (s *Store) ListEvaluators(ctx context.Context, projectID string) ([]domain.Evaluator, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, metric_key, category, type, description, config_json, pass_threshold, enabled, created_at
+FROM evaluators WHERE project_id = ? ORDER BY category ASC, created_at ASC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Evaluator
+	for rows.Next() {
+		var ev domain.Evaluator
+		var cfgJSON string
+		var enabled int
+		if err := rows.Scan(&ev.ID, &ev.ProjectID, &ev.Name, &ev.MetricKey, &ev.Category, &ev.Type, &ev.Description, &cfgJSON, &ev.PassThreshold, &enabled, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		ev.Enabled = enabled == 1
+		_ = json.Unmarshal([]byte(cfgJSON), &ev.Config)
+		if ev.Config == nil {
+			ev.Config = map[string]any{}
+		}
+		res = append(res, ev)
+	}
+	return res, nil
+}
+
+func (s *Store) GetEvaluator(ctx context.Context, id string) (*domain.Evaluator, error) {
+	var ev domain.Evaluator
+	var cfgJSON string
+	var enabled int
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, metric_key, category, type, description, config_json, pass_threshold, enabled, created_at
+FROM evaluators WHERE id = ?`, id).Scan(
+		&ev.ID, &ev.ProjectID, &ev.Name, &ev.MetricKey, &ev.Category, &ev.Type, &ev.Description, &cfgJSON, &ev.PassThreshold, &enabled, &ev.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	ev.Enabled = enabled == 1
+	_ = json.Unmarshal([]byte(cfgJSON), &ev.Config)
+	if ev.Config == nil {
+		ev.Config = map[string]any{}
+	}
+	return &ev, nil
+}
+
+func (s *Store) DeleteEvaluator(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM evaluators WHERE id = ?`, id)
+	return err
+}
+
+// --- Agent Targets ---
+
+func (s *Store) CreateTarget(ctx context.Context, t *domain.AgentTarget) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO agent_targets (id, project_id, name, type, endpoint_url, model, prompt_version, system_prompt, config_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ProjectID, t.Name, t.Type, t.EndpointURL, t.Model, t.PromptVersion, t.SystemPrompt, marshalJSON(t.Config, "{}"), t.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateTarget(ctx context.Context, t *domain.AgentTarget) error {
+	return s.CreateTarget(ctx, t)
+}
+
+func (s *Store) ListTargets(ctx context.Context, projectID string) ([]domain.AgentTarget, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, type, endpoint_url, model, prompt_version, system_prompt, config_json, created_at
+FROM agent_targets WHERE project_id = ? ORDER BY created_at ASC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.AgentTarget
+	for rows.Next() {
+		var t domain.AgentTarget
+		var cfgJSON string
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &t.Type, &t.EndpointURL, &t.Model, &t.PromptVersion, &t.SystemPrompt, &cfgJSON, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(cfgJSON), &t.Config)
+		if t.Config == nil {
+			t.Config = map[string]any{}
+		}
+		res = append(res, t)
+	}
+	return res, nil
+}
+
+func (s *Store) GetTarget(ctx context.Context, id string) (*domain.AgentTarget, error) {
+	var t domain.AgentTarget
+	var cfgJSON string
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, type, endpoint_url, model, prompt_version, system_prompt, config_json, created_at
+FROM agent_targets WHERE id = ?`, id).Scan(
+		&t.ID, &t.ProjectID, &t.Name, &t.Type, &t.EndpointURL, &t.Model, &t.PromptVersion, &t.SystemPrompt, &cfgJSON, &t.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(cfgJSON), &t.Config)
+	if t.Config == nil {
+		t.Config = map[string]any{}
+	}
+	return &t, nil
+}
+
+func (s *Store) DeleteTarget(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_targets WHERE id = ?`, id)
+	return err
+}
+
+// --- Experiments ---
+
+func (s *Store) CreateExperiment(ctx context.Context, e *domain.Experiment) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO experiments (
+	id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
+	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
+	status, total_runs, completed_runs, summary_json, created_at, completed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.ProjectID, e.Name, e.Description, e.DatasetID, e.DatasetName, e.TargetID, e.TargetName,
+		e.PromptVersion, marshalJSON(e.EvaluatorIDs, "[]"), e.TrialsPerItem, e.Concurrency,
+		e.Status, e.TotalRuns, e.CompletedRuns, marshalJSON(e.Summary, "{}"), e.CreatedAt, e.CompletedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateExperiment(ctx context.Context, e *domain.Experiment) error {
+	return s.CreateExperiment(ctx, e)
+}
+
+func scanExperiment(scanner interface{ Scan(...any) error }) (domain.Experiment, error) {
+	var e domain.Experiment
+	var evalIDsJSON, summaryJSON string
+	var completedAt sql.NullTime
+	err := scanner.Scan(
+		&e.ID, &e.ProjectID, &e.Name, &e.Description, &e.DatasetID, &e.DatasetName, &e.TargetID, &e.TargetName,
+		&e.PromptVersion, &evalIDsJSON, &e.TrialsPerItem, &e.Concurrency,
+		&e.Status, &e.TotalRuns, &e.CompletedRuns, &summaryJSON, &e.CreatedAt, &completedAt,
+	)
+	if err != nil {
+		return e, err
+	}
+	if completedAt.Valid {
+		t := completedAt.Time
+		e.CompletedAt = &t
+	}
+	_ = json.Unmarshal([]byte(evalIDsJSON), &e.EvaluatorIDs)
+	_ = json.Unmarshal([]byte(summaryJSON), &e.Summary)
+	if e.EvaluatorIDs == nil {
+		e.EvaluatorIDs = []string{}
+	}
+	if e.Summary.MetricAverages == nil {
+		e.Summary.MetricAverages = map[string]float64{}
+	}
+	if e.Summary.PassRates == nil {
+		e.Summary.PassRates = map[string]float64{}
+	}
+	return e, nil
+}
+
+func (s *Store) ListExperiments(ctx context.Context, projectID string) ([]domain.Experiment, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
+	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
+	status, total_runs, completed_runs, summary_json, created_at, completed_at
+FROM experiments WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.Experiment
+	for rows.Next() {
+		e, err := scanExperiment(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, e)
+	}
+	return res, nil
+}
+
+func (s *Store) GetExperiment(ctx context.Context, id string) (*domain.Experiment, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
+	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
+	status, total_runs, completed_runs, summary_json, created_at, completed_at
+FROM experiments WHERE id = ?`, id)
+	e, err := scanExperiment(row)
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
+func (s *Store) DeleteExperiment(ctx context.Context, id string) error {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM experiment_runs WHERE experiment_id = ?`, id)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM experiments WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) SaveExperimentRun(ctx context.Context, r *domain.ExperimentRun) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO experiment_runs (
+	id, experiment_id, dataset_item_id, trial_index, trace_id,
+	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ExperimentID, r.DatasetItemID, r.TrialIndex, r.TraceID,
+		r.Input, r.ExpectedOutput, r.ActualOutput, r.Status, boolToInt(r.Passed), r.LatencyMs, r.CostUSD, r.Tokens, r.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListExperimentRuns(ctx context.Context, experimentID string) ([]domain.ExperimentRun, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, experiment_id, dataset_item_id, trial_index, trace_id,
+	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at
+FROM experiment_runs WHERE experiment_id = ? ORDER BY dataset_item_id ASC, trial_index ASC`, experimentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.ExperimentRun
+	for rows.Next() {
+		var r domain.ExperimentRun
+		var passed int
+		if err := rows.Scan(
+			&r.ID, &r.ExperimentID, &r.DatasetItemID, &r.TrialIndex, &r.TraceID,
+			&r.Input, &r.ExpectedOutput, &r.ActualOutput, &r.Status, &passed, &r.LatencyMs, &r.CostUSD, &r.Tokens, &r.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.Passed = passed == 1
+		res = append(res, r)
+	}
+	allScores, _ := s.ListScoresByExperiment(ctx, experimentID)
+	scoreMap := map[string][]domain.Score{}
+	for _, sc := range allScores {
+		key := sc.ExperimentRunID
+		if key == "" {
+			key = sc.TraceID
+		}
+		scoreMap[key] = append(scoreMap[key], sc)
+	}
+	for i := range res {
+		if scs, ok := scoreMap[res[i].ID]; ok {
+			res[i].Scores = scs
+		} else if scs, ok := scoreMap[res[i].TraceID]; ok {
+			res[i].Scores = scs
+		}
+	}
+	return res, nil
+}
+
+// --- Annotation Queues & Tasks ---
+
+func (s *Store) CreateAnnotationQueue(ctx context.Context, q *domain.AnnotationQueue) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO annotation_queues (id, project_id, name, description, rubric_metrics_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?)`,
+		q.ID, q.ProjectID, q.Name, q.Description, marshalJSON(q.RubricMetrics, "[]"), q.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListAnnotationQueues(ctx context.Context, projectID string) ([]domain.AnnotationQueue, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT q.id, q.project_id, q.name, q.description, q.rubric_metrics_json, q.created_at,
+	(SELECT COUNT(*) FROM annotation_tasks t WHERE t.queue_id = q.id AND t.status = 'PENDING'),
+	(SELECT COUNT(*) FROM annotation_tasks t WHERE t.queue_id = q.id AND t.status = 'COMPLETED')
+FROM annotation_queues q WHERE q.project_id = ? ORDER BY q.created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.AnnotationQueue
+	for rows.Next() {
+		var q domain.AnnotationQueue
+		var metricsJSON string
+		if err := rows.Scan(&q.ID, &q.ProjectID, &q.Name, &q.Description, &metricsJSON, &q.CreatedAt, &q.PendingCount, &q.CompletedCount); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(metricsJSON), &q.RubricMetrics)
+		if q.RubricMetrics == nil {
+			q.RubricMetrics = []string{}
+		}
+		res = append(res, q)
+	}
+	return res, nil
+}
+
+func (s *Store) GetAnnotationQueue(ctx context.Context, id string) (*domain.AnnotationQueue, error) {
+	var q domain.AnnotationQueue
+	var metricsJSON string
+	err := s.db.QueryRowContext(ctx, `
+SELECT q.id, q.project_id, q.name, q.description, q.rubric_metrics_json, q.created_at,
+	(SELECT COUNT(*) FROM annotation_tasks t WHERE t.queue_id = q.id AND t.status = 'PENDING'),
+	(SELECT COUNT(*) FROM annotation_tasks t WHERE t.queue_id = q.id AND t.status = 'COMPLETED')
+FROM annotation_queues q WHERE q.id = ?`, id).Scan(
+		&q.ID, &q.ProjectID, &q.Name, &q.Description, &metricsJSON, &q.CreatedAt, &q.PendingCount, &q.CompletedCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(metricsJSON), &q.RubricMetrics)
+	return &q, nil
+}
+
+func (s *Store) CreateAnnotationTask(ctx context.Context, t *domain.AnnotationTask) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO annotation_tasks (
+	id, queue_id, trace_id, status, assignee, rubric_scores_json, passed, corrected_output, notes, promoted_dataset_id, created_at, completed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.QueueID, t.TraceID, t.Status, t.Assignee, marshalJSON(t.RubricScores, "{}"),
+		boolToInt(t.Passed), t.CorrectedOutput, t.Notes, t.PromotedDatasetID, t.CreatedAt, t.CompletedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateAnnotationTask(ctx context.Context, t *domain.AnnotationTask) error {
+	return s.CreateAnnotationTask(ctx, t)
+}
+
+func scanAnnotationTask(scanner interface{ Scan(...any) error }) (domain.AnnotationTask, error) {
+	var t domain.AnnotationTask
+	var scoresJSON string
+	var passed int
+	var completedAt sql.NullTime
+	err := scanner.Scan(
+		&t.ID, &t.QueueID, &t.TraceID, &t.Status, &t.Assignee, &scoresJSON,
+		&passed, &t.CorrectedOutput, &t.Notes, &t.PromotedDatasetID, &t.CreatedAt, &completedAt,
+	)
+	if err != nil {
+		return t, err
+	}
+	t.Passed = passed == 1
+	if completedAt.Valid {
+		ct := completedAt.Time
+		t.CompletedAt = &ct
+	}
+	_ = json.Unmarshal([]byte(scoresJSON), &t.RubricScores)
+	if t.RubricScores == nil {
+		t.RubricScores = map[string]float64{}
+	}
+	return t, nil
+}
+
+func (s *Store) ListAnnotationTasks(ctx context.Context, queueID string) ([]domain.AnnotationTask, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, queue_id, trace_id, status, assignee, rubric_scores_json, passed, corrected_output, notes, promoted_dataset_id, created_at, completed_at
+FROM annotation_tasks WHERE queue_id = ? ORDER BY CASE status WHEN 'PENDING' THEN 0 ELSE 1 END, created_at ASC`, queueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.AnnotationTask
+	for rows.Next() {
+		t, err := scanAnnotationTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, t)
+	}
+	return res, nil
+}
+
+func (s *Store) GetAnnotationTask(ctx context.Context, id string) (*domain.AnnotationTask, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, queue_id, trace_id, status, assignee, rubric_scores_json, passed, corrected_output, notes, promoted_dataset_id, created_at, completed_at
+FROM annotation_tasks WHERE id = ?`, id)
+	t, err := scanAnnotationTask(row)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// --- Online Eval Rules ---
+
+func (s *Store) CreateOnlineRule(ctx context.Context, r *domain.OnlineEvalRule) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO online_eval_rules (
+	id, project_id, name, enabled, sample_rate, filter_agent_version, filter_status,
+	evaluator_ids_json, alert_threshold, hit_count, alert_count, last_triggered_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ProjectID, r.Name, boolToInt(r.Enabled), r.SampleRate, r.FilterAgentVersion, r.FilterStatus,
+		marshalJSON(r.EvaluatorIDs, "[]"), r.AlertThreshold, r.HitCount, r.AlertCount, r.LastTriggeredAt, r.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateOnlineRule(ctx context.Context, r *domain.OnlineEvalRule) error {
+	return s.CreateOnlineRule(ctx, r)
+}
+
+func scanOnlineRule(scanner interface{ Scan(...any) error }) (domain.OnlineEvalRule, error) {
+	var r domain.OnlineEvalRule
+	var enabled int
+	var evalIDsJSON string
+	var lastTrig sql.NullTime
+	err := scanner.Scan(
+		&r.ID, &r.ProjectID, &r.Name, &enabled, &r.SampleRate, &r.FilterAgentVersion, &r.FilterStatus,
+		&evalIDsJSON, &r.AlertThreshold, &r.HitCount, &r.AlertCount, &lastTrig, &r.CreatedAt,
+	)
+	if err != nil {
+		return r, err
+	}
+	r.Enabled = enabled == 1
+	if lastTrig.Valid {
+		t := lastTrig.Time
+		r.LastTriggeredAt = &t
+	}
+	_ = json.Unmarshal([]byte(evalIDsJSON), &r.EvaluatorIDs)
+	if r.EvaluatorIDs == nil {
+		r.EvaluatorIDs = []string{}
+	}
+	return r, nil
+}
+
+func (s *Store) ListOnlineRules(ctx context.Context, projectID string) ([]domain.OnlineEvalRule, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, enabled, sample_rate, filter_agent_version, filter_status,
+	evaluator_ids_json, alert_threshold, hit_count, alert_count, last_triggered_at, created_at
+FROM online_eval_rules WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.OnlineEvalRule
+	for rows.Next() {
+		r, err := scanOnlineRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, r)
+	}
+	return res, nil
+}
+
+func (s *Store) GetOnlineRule(ctx context.Context, id string) (*domain.OnlineEvalRule, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, enabled, sample_rate, filter_agent_version, filter_status,
+	evaluator_ids_json, alert_threshold, hit_count, alert_count, last_triggered_at, created_at
+FROM online_eval_rules WHERE id = ?`, id)
+	r, err := scanOnlineRule(row)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *Store) DeleteOnlineRule(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM online_eval_rules WHERE id = ?`, id)
+	return err
+}
+
+// --- Settings ---
+
+func (s *Store) GetJudgeSettings(ctx context.Context) (*domain.JudgeSettings, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM kv_settings WHERE key = 'judge_settings'`).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return &domain.JudgeSettings{
+			Provider:       "openai_compatible",
+			BaseURL:        "https://api.openai.com/v1",
+			Model:          "gpt-4o-mini",
+			HasAPIKey:      false,
+			UseCoT:         true,
+			UseEscapeHatch: true,
+			PositionSwap:   true,
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var st domain.JudgeSettings
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return nil, err
+	}
+	st.HasAPIKey = st.APIKey != ""
+	return &st, nil
+}
+
+func (s *Store) SaveJudgeSettings(ctx context.Context, st *domain.JudgeSettings) error {
+	st.HasAPIKey = st.APIKey != ""
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO kv_settings (key, value_json) VALUES ('judge_settings', ?)`, marshalJSON(st, "{}"))
+	return err
+}
