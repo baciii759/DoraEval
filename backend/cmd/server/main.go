@@ -20,7 +20,7 @@ import (
 func main() {
 	cfg := config.Load()
 
-	log.Printf("[AgentEval Hub] Starting in %s storage mode (SQLite: %s)", cfg.StorageMode, cfg.SQLitePath)
+	log.Printf("[DoraEval] Starting in %s storage mode (SQLite: %s)", cfg.StorageMode, cfg.SQLitePath)
 	store, err := sqlite.NewStore(cfg.SQLitePath)
 	if err != nil {
 		log.Fatalf("failed to initialize storage: %v", err)
@@ -32,9 +32,9 @@ func main() {
 
 	if cfg.SeedDemoData {
 		if err := seed.SeedDemoData(context.Background(), store, expRunner); err != nil {
-			log.Printf("[AgentEval Hub] warning: seed demo data failed: %v", err)
+			log.Printf("[DoraEval] warning: seed demo data failed: %v", err)
 		} else {
-			log.Printf("[AgentEval Hub] Demo datasets, multi-trial experiments & traces ready!")
+			log.Printf("[DoraEval] Demo datasets, multi-trial experiments & traces ready!")
 		}
 	}
 
@@ -46,7 +46,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[AgentEval Hub] Listening on http://0.0.0.0:%s (OTLP: POST /v1/traces)", cfg.Port)
+		log.Printf("[DoraEval] Listening on http://0.0.0.0:%s (OTLP: POST /v1/traces)", cfg.Port)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
@@ -59,5 +59,5 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)
-	log.Println("[AgentEval Hub] Shutdown complete.")
+	log.Println("[DoraEval] Shutdown complete.")
 }

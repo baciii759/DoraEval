@@ -131,9 +131,9 @@ async function sendLiveOTLPTest() {
           </div>
           <div>
             <div class="font-pixel text-base leading-tight tracking-tight text-white drop-shadow-[2px_2px_0_#1D2B53]">
-              AgentEval Hub
+              DoraEval
             </div>
-            <div class="text-[10px] font-mono text-[#E0F4FF]">22nd Century EvalOps</div>
+            <div class="text-[10px] font-mono text-[#E0F4FF]">22nd Century Agent Eval</div>
           </div>
         </div>
 

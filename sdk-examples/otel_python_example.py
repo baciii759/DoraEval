@@ -1,6 +1,6 @@
 """
-AgentEval Hub — OpenTelemetry GenAI (gen_ai.*) & OpenInference 上报示例
-直接向 AgentEval Hub 的 OTLP/HTTP 端点 POST /v1/traces 发送多步 Agent Trace。
+DoraEval — OpenTelemetry GenAI (gen_ai.*) & OpenInference 上报示例
+直接向 DoraEval 的 OTLP/HTTP 端点 POST /v1/traces 发送多步 Agent Trace。
 """
 import json
 import time

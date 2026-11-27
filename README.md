@@ -1,4 +1,4 @@
-# 🔔 AgentEval Hub — 哆啦A梦像素风 Agent 测评与可观测平台
+# 🔔 DoraEval — 哆啦A梦像素风 Agent 测评与可观测平台
 
 基于 **Go (Gin + SQLite/PG+ClickHouse双模架构)** + **Vue 3 (TypeScript + Tailwind CSS + ECharts + Vue Flow)** 打造的企业级 AI Agent 测评与 Trace 可观测平台，融入 **16-bit 哆啦A梦未来道具像素美学** 与专属动画吉祥物 **「评评猫（EvalCat）」**。
 
@@ -24,7 +24,7 @@ pnpm install
 pnpm dev
 ```
 
-访问 `http://localhost:5173` 即可进入 **AgentEval Hub** 像素控制台！
+访问 `http://localhost:5173` 即可进入 **DoraEval** 像素控制台！
 
 ### 3. 企业生产基础设施栈（可选）
 ```bash

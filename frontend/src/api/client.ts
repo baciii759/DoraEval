@@ -23,7 +23,11 @@ import type {
   TrendPoint,
 } from './types'
 
-const pathPrefix = window.location.pathname.startsWith('/agenteval') ? '/agenteval' : ''
+const pathPrefix = window.location.pathname.startsWith('/doraeval')
+  ? '/doraeval'
+  : window.location.pathname.startsWith('/agenteval')
+    ? '/agenteval'
+    : ''
 
 const http = axios.create({
   baseURL: `${pathPrefix}/api/v1`,

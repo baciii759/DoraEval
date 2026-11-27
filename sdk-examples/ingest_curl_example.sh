@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "Sending native batch trace to AgentEval Hub..."
+echo "Sending native batch trace to DoraEval..."
 curl -s -X POST http://localhost:8080/api/v1/ingest/batch \
   -H "Content-Type: application/json" \
   -d '{

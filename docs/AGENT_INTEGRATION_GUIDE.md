@@ -1,6 +1,6 @@
-# 🔌 AgentEval Hub — 完整 Agent 接入指南
+# 🔌 DoraEval — 完整 Agent 接入指南
 
-本文档详细介绍如何将你的 AI Agent（支持 Python / Go / TypeScript 及 LangGraph、CrewAI、AutoGen、OpenAI Agents SDK、Go Eino 等主流框架）接入 **AgentEval Hub**，打通 **Trace 全链路可观测、自动化多 Trial 测评、线上实时监控与 CI/CD 质量门禁** 全闭环。
+本文档详细介绍如何将你的 AI Agent（支持 Python / Go / TypeScript 及 LangGraph、CrewAI、AutoGen、OpenAI Agents SDK、Go Eino 等主流框架）接入 **DoraEval**，打通 **Trace 全链路可观测、自动化多 Trial 测评、线上实时监控与 CI/CD 质量门禁** 全闭环。
 
 ---
 
@@ -8,12 +8,12 @@
 
 | 环境 | Web 控制台 | OTLP/HTTP 上报端点 | 原生 REST API 前缀 |
 | :--- | :--- | :--- | :--- |
-| **生产部署（HTTPS 示例）** | `https://<YOUR_DOMAIN>/agenteval/` | `POST https://<YOUR_DOMAIN>/agenteval/v1/traces` | `https://<YOUR_DOMAIN>/agenteval/api/v1` |
+| **生产部署（HTTPS 示例）** | `https://<YOUR_DOMAIN>/doraeval/` | `POST https://<YOUR_DOMAIN>/doraeval/v1/traces` | `https://<YOUR_DOMAIN>/doraeval/api/v1` |
 | **本地开发模式** | `http://localhost:5173/` | `POST http://localhost:8080/v1/traces` | `http://localhost:8080/api/v1` |
 
 > **快速连通性验证**
 > ```bash
-> curl -s https://<YOUR_DOMAIN>/agenteval/health
+> curl -s https://<YOUR_DOMAIN>/doraeval/health
 > # 预期返回: {"mascot":"EvalCat","service":"agenteval-hub","status":"ok"}
 > ```
 
@@ -34,7 +34,7 @@
 
 ## 2. 模式 A：OpenTelemetry（OTLP/HTTP JSON）标准接入
 
-AgentEval Hub 原生支持 **OpenTelemetry GenAI 语义规范（`gen_ai.*`）** 与 **OpenInference（`openinference.*`）**，上报后将自动完成：
+DoraEval 原生支持 **OpenTelemetry GenAI 语义规范（`gen_ai.*`）** 与 **OpenInference（`openinference.*`）**，上报后将自动完成：
 - **Span 树形瀑布流还原**（基于 `parentSpanId` 与 `startTimeUnixNano`/`endTimeUnixNano`）
 - **交互式 DAG 执行拓扑图生成**
 - **死循环自动检测（Loop Guard）**：连续 3 次调用同一工具或同参数调用 ≥ 3 次自动标红告警
@@ -70,7 +70,7 @@ import uuid
 import urllib.request
 from contextlib import contextmanager
 
-ENDPOINT = "https://<YOUR_DOMAIN>/agenteval/v1/traces"
+ENDPOINT = "https://<YOUR_DOMAIN>/doraeval/v1/traces"
 
 
 def _kv(key: str, value):
@@ -181,14 +181,14 @@ if __name__ == "__main__":
         root["attrs"]["output.value"] = "已核实包裹缺少 150g，为您发起部分退款 ¥99.00（退款单号 RF-202601）。"
 
     print("上报结果:", tracer.flush())
-    print(f"查看 Trace: https://<YOUR_DOMAIN>/agenteval/#/traces/{tracer.trace_id}")
+    print(f"查看 Trace: https://<YOUR_DOMAIN>/doraeval/#/traces/{tracer.trace_id}")
 ```
 
 ### 2.3 LangChain / LangGraph / CrewAI / OpenAI Agents SDK 接入要点
 
 若你的项目已使用 **OpenInference** 或 **OpenLIT** 自动埋点，请确认使用 **OTLP/HTTP JSON 导出器**（注意：当前平台接收 `Content-Type: application/json` 格式的 OTLP/HTTP Payload）：
 
-- 若使用 OpenTelemetry Collector 作为中转（推荐生产架构），在 `otel-collector-config.yaml` 中配置 `otlphttp` 导出器指向 `https://<YOUR_DOMAIN>/agenteval/v1/traces` 并指定 `encoding: json`。
+- 若使用 OpenTelemetry Collector 作为中转（推荐生产架构），在 `otel-collector-config.yaml` 中配置 `otlphttp` 导出器指向 `https://<YOUR_DOMAIN>/doraeval/v1/traces` 并指定 `encoding: json`。
 - 或在 LangGraph/LangChain 的 `BaseCallbackHandler` 中按 2.2 节 `AgentEvalTracer` 在 `on_chain_start`、`on_llm_start`、`on_tool_start`、`on_retriever_start` 钩子中记录 Span 并在 `on_chain_end` 时 `flush()`。
 
 ---
@@ -257,7 +257,7 @@ func main() {
 		},
 	}
 	b, _ := json.Marshal(body)
-	resp, err := http.Post("https://<YOUR_DOMAIN>/agenteval/api/v1/ingest/batch", "application/json", bytes.NewReader(b))
+	resp, err := http.Post("https://<YOUR_DOMAIN>/doraeval/api/v1/ingest/batch", "application/json", bytes.NewReader(b))
 	if err != nil {
 		panic(err)
 	}
@@ -269,7 +269,7 @@ func main() {
 ### 3.2 TypeScript / Node.js 接入示例
 
 ```typescript
-const BASE_URL = 'https://<YOUR_DOMAIN>/agenteval/api/v1'
+const BASE_URL = 'https://<YOUR_DOMAIN>/doraeval/api/v1'
 
 export async function reportAgentTrace(trace: {
   name: string
@@ -305,7 +305,7 @@ export async function reportAgentTrace(trace: {
 
 ## 4. 模式 C：注册被测 Agent Target（平台主动批量跑测评集）
 
-若你希望在 **AgentEval Hub 控制台** 中直接选中一个 Golden Dataset（如 50 条回归用例）并设置 `Trials k=3` 自动并发跑批、生成 `pass@k` / `pass^k` 与版本 Diff 矩阵，可将你的 Agent 注册为 Target：
+若你希望在 **DoraEval 控制台** 中直接选中一个 Golden Dataset（如 50 条回归用例）并设置 `Trials k=3` 自动并发跑批、生成 `pass@k` / `pass^k` 与版本 Diff 矩阵，可将你的 Agent 注册为 Target：
 
 1. 进入控制台左侧菜单 **「Targets & LLM · 被测目标」** → 点击 **「+ 注册被测 Agent」**。
 2. 支持 3 种 Target 类型：
@@ -316,7 +316,7 @@ export async function reportAgentTrace(trace: {
 - **Prompt Version & System Prompt**：填写本次待测的系统提示词与版本号，用于多版本 A/B 对比。
 
 ### 4.2 `HTTP_WEBHOOK`（接入你的真实多步 Agent 服务）⭐推荐
-让 AgentEval Hub 在执行实验时，通过 HTTP POST 主动调用你的 Agent 服务接口，并收回最终答案与工具调用轨迹：
+让 DoraEval 在执行实验时，通过 HTTP POST 主动调用你的 Agent 服务接口，并收回最终答案与工具调用轨迹：
 
 **平台发送的请求（`POST <你的 EndpointURL>`）：**
 ```json
@@ -408,7 +408,7 @@ jobs:
     steps:
       - name: Run Multi-Trial Agent Eval & Check CI Gate
         env:
-          EVAL_BASE: https://<YOUR_DOMAIN>/agenteval/api/v1
+          EVAL_BASE: https://<YOUR_DOMAIN>/doraeval/api/v1
         run: |
           set -euo pipefail
 
@@ -469,4 +469,4 @@ jobs:
 - **Q2：为什么触发了 `LOOP ALERT` 红警？**
   - 平台内置 `DetectLoop` 算法检测到单条 Trace 中**同一工具以完全相同参数被调用 ≥ 3 次**，或**连续 3 次重复调用同一工具**。可在 Trace 详情页切换到 **DAG 视图** 查看红色虚线回边。
 - **Q3：如何一键验证线上 OTLP 接入是否成功？**
-  - 可在控制台右上角点击 **「Anywhere Door → 模拟 OTLP Trace 上报」**，或直接运行仓库内的 `sdk-examples/otel_python_example.py`（将 `OTLP_ENDPOINT` 改为 `https://<YOUR_DOMAIN>/agenteval/v1/traces`）。
+  - 可在控制台右上角点击 **「Anywhere Door → 模拟 OTLP Trace 上报」**，或直接运行仓库内的 `sdk-examples/otel_python_example.py`（将 `OTLP_ENDPOINT` 改为 `https://<YOUR_DOMAIN>/doraeval/v1/traces`）。

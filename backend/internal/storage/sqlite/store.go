@@ -287,7 +287,7 @@ func (s *Store) EnsureDefaultProject(ctx context.Context) (*domain.Project, erro
 	}
 	p := &domain.Project{
 		ID:          "proj_default",
-		Name:        "AgentEval Studio (Default)",
+		Name:        "DoraEval Studio (Default)",
 		Description: "AI Agent 评测、Trace 可观测与回归测试默认项目",
 		CreatedAt:   time.Now().UTC(),
 	}

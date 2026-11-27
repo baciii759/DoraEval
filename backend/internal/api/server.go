@@ -42,7 +42,7 @@ func (s *Server) Router() *gin.Engine {
 	r.Use(corsMiddleware())
 
 	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "agenteval-hub", "mascot": "EvalCat"})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "doraeval", "mascot": "EvalCat"})
 	})
 
 	// Standard OpenTelemetry OTLP/HTTP JSON endpoint
