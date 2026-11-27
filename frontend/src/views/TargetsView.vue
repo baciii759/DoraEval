@@ -79,7 +79,7 @@ onMounted(loadAll)
           <PixelGadgetIcon name="bot" :size="22" />
           <div>
             <h1 class="font-pixel text-base text-doraInk">Agent Targets & Prompt Registry</h1>
-            <p class="text-xs text-doraMuted">管理被测 Agent 端点、Prompt 版本或使用内置高仿真多步 Agent</p>
+            <p class="text-xs text-doraMuted">管理真实被测 Agent 端点（OpenAI Compatible / HTTP Webhook）与 Prompt 版本</p>
           </div>
         </div>
         <button @click="showNewTarget = true" class="pixel-btn pixel-btn-blue text-xs">+ 注册被测 Agent</button>
@@ -100,7 +100,6 @@ onMounted(loadAll)
               </div>
             </div>
             <button
-              v-if="t.type !== 'BUILTIN_MOCK'"
               @click="deleteTarget(t.id)"
               class="text-xs text-doraRed font-bold hover:underline"
             >
@@ -122,7 +121,7 @@ onMounted(loadAll)
         <PixelGadgetIcon name="bell" :size="20" />
         <div>
           <h2 class="font-pixel text-sm text-doraInk">LLM-as-a-Judge 裁判引擎配置</h2>
-          <p class="text-xs text-doraMuted">支持任意 OpenAI-Compatible API；未填 Key 时自动启用离线仿真裁判</p>
+          <p class="text-xs text-doraMuted">支持任意 OpenAI-Compatible API（执行 LLM_JUDGE 测评器前需配置真实 Key）</p>
         </div>
       </div>
 
@@ -143,14 +142,14 @@ onMounted(loadAll)
       <div>
         <label class="block text-xs font-bold mb-1">
           API Key
-          <span class="pixel-badge ml-1" :class="judge.has_api_key ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEF3C7] text-[#B45309]'">
-            {{ judge.has_api_key ? '已配置真实 Key' : '离线仿真模式' }}
+          <span class="pixel-badge ml-1" :class="judge.has_api_key ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEE2E2] text-doraRed'">
+            {{ judge.has_api_key ? '已配置真实 Key' : '未配置 API Key' }}
           </span>
         </label>
         <input
           v-model="judge.api_key"
           type="password"
-          placeholder="sk-... (留空保持现有状态或使用内置仿真裁判)"
+          placeholder="sk-... (输入真实 API Key 以启用 LLM-as-a-Judge)"
           class="pixel-input w-full font-mono text-xs"
         />
       </div>
@@ -183,7 +182,6 @@ onMounted(loadAll)
           <select v-model="targetForm.type" class="pixel-select">
             <option value="OPENAI_COMPATIBLE">OpenAI Compatible API</option>
             <option value="HTTP_WEBHOOK">Custom Agent Webhook</option>
-            <option value="BUILTIN_MOCK">Built-in Simulator</option>
           </select>
           <input v-model="targetForm.prompt_version" placeholder="Prompt 版本 (如 v3.0)" class="pixel-input" />
         </div>

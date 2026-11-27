@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMascotStore } from '../stores/mascot'
 import EvalCatMascot from '../components/EvalCatMascot.vue'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
-import { api } from '../api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -12,7 +11,6 @@ const mascot = useMascotStore()
 
 const globalSearch = ref('')
 const showAnywhereDoor = ref(false)
-const sendingOtlp = ref(false)
 
 const navItems = [
   { path: '/dashboard', label: 'Dashboard', zh: '总览看板', icon: 'home' as const },
@@ -34,85 +32,6 @@ function handleSearch() {
   if (!globalSearch.value.trim()) return
   mascot.setState('INSPECTING', `正在通过任意门检索 "${globalSearch.value}"...`, 2500)
   router.push({ path: '/traces', query: { search: globalSearch.value.trim() } })
-}
-
-async function sendLiveOTLPTest() {
-  sendingOtlp.value = true
-  mascot.setState('FLYING', '正在通过标准 OTLP /v1/traces 注入一条多步 Agent Trace...')
-  try {
-    const t0 = Date.now() * 1_000_000
-    const tid = 'tr_otel_' + Math.random().toString(36).slice(2, 8)
-    await api.sendDemoOTLP({
-      resourceSpans: [
-        {
-          resource: {
-            attributes: [
-              { key: 'service.name', value: { stringValue: 'OTel-Travel-Agent' } },
-              { key: 'service.version', value: { stringValue: 'OTel-Agent v2.4' } },
-            ],
-          },
-          scopeSpans: [
-            {
-              spans: [
-                {
-                  traceId: tid,
-                  spanId: 'sp_root_' + tid.slice(-4),
-                  name: 'invoke_agent OTelTravelAgent',
-                  startTimeUnixNano: String(t0),
-                  endTimeUnixNano: String(t0 + 1_850_000_000),
-                  status: { code: 1 },
-                  attributes: [
-                    { key: 'gen_ai.operation.name', value: { stringValue: 'invoke_agent' } },
-                    { key: 'input.value', value: { stringValue: '通过 OTLP 上报：帮我查询明日东京羽田航班并检查退改规定' } },
-                    { key: 'output.value', value: { stringValue: '已查到 NH962 (08:40)，经济舱支持起飞前免费改签一次。' } },
-                  ],
-                },
-                {
-                  traceId: tid,
-                  spanId: 'sp_llm_' + tid.slice(-4),
-                  parentSpanId: 'sp_root_' + tid.slice(-4),
-                  name: 'chat gpt-4o',
-                  startTimeUnixNano: String(t0 + 150_000_000),
-                  endTimeUnixNano: String(t0 + 820_000_000),
-                  status: { code: 1 },
-                  attributes: [
-                    { key: 'gen_ai.operation.name', value: { stringValue: 'chat' } },
-                    { key: 'gen_ai.request.model', value: { stringValue: 'gpt-4o' } },
-                    { key: 'gen_ai.usage.input_tokens', value: { intValue: '390' } },
-                    { key: 'gen_ai.usage.output_tokens', value: { intValue: '88' } },
-                    { key: 'input.value', value: { stringValue: 'Analyze flight query & select search_flights tool.' } },
-                    { key: 'output.value', value: { stringValue: 'Invoke search_flights(to=HND)' } },
-                  ],
-                },
-                {
-                  traceId: tid,
-                  spanId: 'sp_tool_' + tid.slice(-4),
-                  parentSpanId: 'sp_root_' + tid.slice(-4),
-                  name: 'execute_tool search_flights',
-                  startTimeUnixNano: String(t0 + 850_000_000),
-                  endTimeUnixNano: String(t0 + 1_350_000_000),
-                  status: { code: 1 },
-                  attributes: [
-                    { key: 'gen_ai.operation.name', value: { stringValue: 'execute_tool' } },
-                    { key: 'gen_ai.tool.name', value: { stringValue: 'search_flights' } },
-                    { key: 'input.value', value: { stringValue: '{"dest":"HND","date":"tomorrow"}' } },
-                    { key: 'output.value', value: { stringValue: '{"flight":"NH962","free_change":true}' } },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    })
-    showAnywhereDoor.value = false
-    mascot.setState('SUCCESS', 'OTLP Trace 上报成功并触发线上自动评测！已为你打开详情！', 4000)
-    router.push(`/traces/${tid}`)
-  } catch {
-    mascot.setState('ALERT', 'OTLP 模拟上报失败，请检查后端服务状态！', 3500)
-  } finally {
-    sendingOtlp.value = false
-  }
 }
 </script>
 
@@ -255,26 +174,25 @@ async function sendLiveOTLPTest() {
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
-            @click="sendLiveOTLPTest"
-            :disabled="sendingOtlp"
+            @click="showAnywhereDoor = false; go('/targets')"
             class="pixel-card-sm p-3 text-left hover:bg-[#E0F4FF] transition cursor-pointer"
           >
             <div class="font-pixel text-xs text-doraBlue mb-1 flex items-center gap-1.5">
-              <PixelGadgetIcon name="copter" :size="16" />
-              {{ sendingOtlp ? '注入中...' : '模拟 OTLP Trace 上报' }}
+              <PixelGadgetIcon name="bot" :size="16" />
+              注册被测 Agent 与裁判模型
             </div>
-            <p class="text-xs text-doraMuted">向 POST /v1/traces 发送标准 OTel gen_ai.* 多步链路并自动触发线上评测。</p>
+            <p class="text-xs text-doraMuted">配置 OpenAI Compatible / HTTP Webhook 目标与 LLM-as-a-Judge API Key。</p>
           </button>
 
           <button
-            @click="showAnywhereDoor = false; go('/experiments/compare?ids=exp_baseline_v1,exp_candidate_v2')"
+            @click="showAnywhereDoor = false; go('/experiments/compare')"
             class="pixel-card-sm p-3 text-left hover:bg-[#FEF3C7] transition cursor-pointer"
           >
             <div class="font-pixel text-xs text-doraInk mb-1 flex items-center gap-1.5">
               <PixelGadgetIcon name="flask" :size="16" />
-              一键对比 v1 vs v2 Diff
+              多实验横向 Diff 矩阵
             </div>
-            <p class="text-xs text-doraMuted">直达 Braintrust 风格横向实验 Diff 矩阵，查看 pass^3 与退化样本。</p>
+            <p class="text-xs text-doraMuted">进入横向实验 Diff 对比矩阵，查看 pass^k 与退化样本分析。</p>
           </button>
 
           <button

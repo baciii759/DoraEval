@@ -14,7 +14,7 @@ const datasets = ref<Dataset[]>([])
 const targets = ref<AgentTarget[]>([])
 const evaluators = ref<Evaluator[]>([])
 
-const selectedForCompare = ref<string[]>(['exp_baseline_v1', 'exp_candidate_v2'])
+const selectedForCompare = ref<string[]>([])
 const expandedExpId = ref('')
 const expandedRuns = ref<ExperimentRun[]>([])
 

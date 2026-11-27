@@ -30,12 +30,8 @@ func main() {
 	engine := evaluator.NewEngine()
 	expRunner := runner.NewExperimentRunner(store, engine)
 
-	if cfg.SeedDemoData {
-		if err := seed.SeedDemoData(context.Background(), store, expRunner); err != nil {
-			log.Printf("[DoraEval] warning: seed demo data failed: %v", err)
-		} else {
-			log.Printf("[DoraEval] Demo datasets, multi-trial experiments & traces ready!")
-		}
+	if err := seed.EnsureDefaults(context.Background(), store); err != nil {
+		log.Printf("[DoraEval] warning: init defaults failed: %v", err)
 	}
 
 	staticDir := os.Getenv("STATIC_DIR")

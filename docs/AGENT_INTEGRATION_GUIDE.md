@@ -364,7 +364,7 @@ export async function reportAgentTrace(trace: {
 - **Base URL**：填写 OpenAI / DeepSeek / 通义千问 / SiliconFlow / Ollama 等兼容端点。
 - **Model**：**强烈建议选择与被测 Agent 不同的模型家族**（例如被测 Agent 用 DeepSeek/Qwen，裁判用 GPT-4o 或 Claude），以消除 Self-Preference Bias（自评偏好）。
 - **建议保持全部 3 项权威消偏选项开启**：`CoT-Before-Score`、`Escape Hatch (UNKNOWN)`、`Pairwise Position Swap`。
-- **离线仿真兜底**：未配置 API Key 时，平台自动启用内置的 Rubric 规则+语义仿真裁判，不影响本地开发调试。
+- **注意**：执行 `LLM_JUDGE` 类测评器前需配置有效 API Key，未配置时将返回 `UNCONFIGURED` 提示；`DETERMINISTIC` 与 `TRAJECTORY` 类测评器无需 API Key 即可直接运行。
 
 ### 5.2 自定义 Webhook 测评器协议（接入 DeepEval / Ragas / 业务校验脚本）
 在 **「Evaluators · 测评器中心」** 创建 `type = "WEBHOOK"` 的测评器并在 `config.webhook_url` 填入你的评估服务地址：
@@ -469,4 +469,4 @@ jobs:
 - **Q2：为什么触发了 `LOOP ALERT` 红警？**
   - 平台内置 `DetectLoop` 算法检测到单条 Trace 中**同一工具以完全相同参数被调用 ≥ 3 次**，或**连续 3 次重复调用同一工具**。可在 Trace 详情页切换到 **DAG 视图** 查看红色虚线回边。
 - **Q3：如何一键验证线上 OTLP 接入是否成功？**
-  - 可在控制台右上角点击 **「Anywhere Door → 模拟 OTLP Trace 上报」**，或直接运行仓库内的 `sdk-examples/otel_python_example.py`（将 `OTLP_ENDPOINT` 改为 `https://<YOUR_DOMAIN>/doraeval/v1/traces`）。
+  - 可直接运行仓库内的 `sdk-examples/otel_python_example.py`（将 `OTLP_ENDPOINT` 改为 `https://<YOUR_DOMAIN>/doraeval/v1/traces`）或使用 2.2 节的 Python 上报示例脚本。

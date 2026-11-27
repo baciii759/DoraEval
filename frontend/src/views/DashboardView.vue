@@ -29,7 +29,9 @@ async function loadAll() {
     trends.value = tr
     pareto.value = pa
     failureModes.value = fm.items
-    if (ov.loop_traces > 0) {
+    if (ov.total_traces === 0) {
+      mascot.setState('IDLE', '暂无上报数据，请通过 OTLP / Batch API 上报或注册真实 Agent 发起实验！')
+    } else if (ov.loop_traces > 0) {
       mascot.setState('IDLE', `共监控 ${ov.total_traces} 条 Trace，发现 ${ov.loop_traces} 条死循环待排查！`)
     } else {
       mascot.setState('SUCCESS', '所有 Agent 指标表现优异，系统稳定运行中！', 3000)
@@ -359,7 +361,7 @@ const failureOption = computed(() => ({
             Model & Agent Leaderboard
           </span>
           <button
-            @click="router.push('/experiments/compare?ids=exp_baseline_v1,exp_candidate_v2')"
+            @click="router.push('/experiments/compare')"
             class="pixel-badge bg-doraPink text-doraInk cursor-pointer hover:brightness-105"
           >
             对比 Diff →

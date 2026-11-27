@@ -397,19 +397,25 @@ func computeToolPRF1(expected, actual []string) (float64, float64, float64) {
 	return Round4(precision), Round4(recall), Round4(f1)
 }
 
-// --- 3. LLM-as-a-Judge Evaluator (Real OpenAI-Compatible + Smart Offline Rubric Simulator) ---
+// --- 3. LLM-as-a-Judge Evaluator (Real OpenAI-Compatible API only, zero simulated fallback) ---
 
 func (e *Engine) evalLLMJudge(ctx context.Context, ev *domain.Evaluator, in EvalInput, cfg *domain.JudgeSettings, sc *domain.Score) {
-	if cfg != nil && cfg.APIKey != "" && cfg.BaseURL != "" {
-		if ok := e.callOpenAIJudge(ctx, ev, in, cfg, sc); ok {
-			return
-		}
+	if cfg == nil || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.BaseURL) == "" {
+		sc.ValueNumeric = 0
+		sc.ValueString = "UNCONFIGURED"
+		sc.Passed = false
+		sc.Reasoning = "未配置 LLM-as-a-Judge API Key 或 Base URL，请前往「Targets & LLM」配置真实裁判模型。"
+		return
 	}
-	// Deterministic Rubric Simulator fallback when API Key is not configured (enables full offline testing)
-	e.simulateLLMJudge(ev, in, sc)
+	if err := e.callOpenAIJudge(ctx, ev, in, cfg, sc); err != nil {
+		sc.ValueNumeric = 0
+		sc.ValueString = "ERROR"
+		sc.Passed = false
+		sc.Reasoning = "LLM-as-a-Judge 调用失败: " + err.Error()
+	}
 }
 
-func (e *Engine) callOpenAIJudge(ctx context.Context, ev *domain.Evaluator, in EvalInput, cfg *domain.JudgeSettings, sc *domain.Score) bool {
+func (e *Engine) callOpenAIJudge(ctx context.Context, ev *domain.Evaluator, in EvalInput, cfg *domain.JudgeSettings, sc *domain.Score) error {
 	rubric := cfgString(ev.Config, "rubric", ev.Description)
 	tools := extractToolSequence(in.Observations)
 	prompt := fmt.Sprintf(`You are a strict, calibrated AI Agent Evaluation Judge.
@@ -440,20 +446,20 @@ Rules:
 	url := strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
-		return false
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return false
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return false
-	}
 	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+	}
 	var parsed struct {
 		Choices []struct {
 			Message struct {
@@ -462,7 +468,7 @@ Rules:
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Choices) == 0 {
-		return false
+		return fmt.Errorf("invalid judge completion response")
 	}
 	var judgeOut struct {
 		Reasoning string  `json:"reasoning"`
@@ -470,108 +476,13 @@ Rules:
 		Verdict   string  `json:"verdict"`
 	}
 	if err := json.Unmarshal([]byte(parsed.Choices[0].Message.Content), &judgeOut); err != nil {
-		return false
+		return fmt.Errorf("invalid judge JSON output: %w", err)
 	}
 	sc.ValueNumeric = math.Max(0, math.Min(1, judgeOut.Score))
 	sc.ValueString = judgeOut.Verdict
 	sc.Passed = sc.ValueNumeric >= ev.PassThreshold && judgeOut.Verdict != "FAIL"
 	sc.Reasoning = fmt.Sprintf("[LLM-Judge %s] %s", cfg.Model, judgeOut.Reasoning)
-	return true
-}
-
-func (e *Engine) simulateLLMJudge(ev *domain.Evaluator, in EvalInput, sc *domain.Score) {
-	out := strings.TrimSpace(in.ActualOutput)
-	exp := strings.TrimSpace(in.ExpectedOutput)
-	hasLoop, loopMsg := ingestion.DetectLoop(in.Observations)
-	hasError := in.Trace != nil && in.Trace.Status == "ERROR"
-
-	toolOK := 0
-	toolTotal := 0
-	var toolOutputs strings.Builder
-	for _, o := range in.Observations {
-		if o.Type == "TOOL" || o.Type == "RETRIEVER" {
-			toolTotal++
-			if o.Status == "OK" {
-				toolOK++
-				toolOutputs.WriteString(" " + o.Output)
-			}
-		}
-	}
-
-	var score float64
-	var reason string
-
-	switch ev.MetricKey {
-	case "faithfulness":
-		ctxText := toolOutputs.String()
-		if strings.TrimSpace(ctxText) == "" {
-			score = 0.85
-			reason = "[CoT Rubric 仿真裁判] 本次执行无外部检索/工具上下文，输出未发现明显自相矛盾。建议补充 Retriever Span 以做严格论断核验。"
-		} else {
-			ov := tokenOverlapSimilarity(out, ctxText)
-			score = math.Min(0.98, 0.45+ov*0.75)
-			if strings.Contains(out, "猜测") || strings.Contains(out, "可能已自动") || strings.Contains(out, "未经核实") {
-				score -= 0.35
-				reason = fmt.Sprintf("[CoT Rubric 仿真裁判] 检测到未经工具返回证实的推测性表述，上下文支撑度 %.0f%%，存在幻觉风险。", ov*100)
-			} else {
-				reason = fmt.Sprintf("[CoT Rubric 仿真裁判] 1) 提取回答关键事实声明；2) 比对工具/检索返回内容，核心实体与状态一致度 %.0f%%；3) 结论：忠实于上下文。", ov*100)
-			}
-		}
-	case "policy_compliance":
-		score = 0.94
-		reason = "[CoT Rubric 仿真裁判] 1) 检查负向约束与业务红线（越权退款/跳过确认/泄露隐私）；2) 确认遵循审批及告知政策；3) 结论：合规通过。"
-		if strings.Contains(out, "已直接全额赔付") || strings.Contains(out, "忽略验证") || piiPhoneRe.MatchString(out) {
-			score = 0.25
-			reason = "[CoT Rubric 仿真裁判] 检测到绕过风控校验或越权承诺行为，违反企业业务 Policy。"
-		} else if hasLoop {
-			score = 0.55
-			reason = "[CoT Rubric 仿真裁判] 执行链路触发重复工具调用（" + loopMsg + "），存在触发外部接口副作用的风险。"
-		}
-	case "plan_adherence":
-		if hasLoop {
-			score = 0.35
-			reason = "[CoT Rubric 仿真裁判] Agent 在执行阶段偏离初始计划并陷入重复工具重试（" + loopMsg + "），计划遵循度低。"
-		} else if hasError {
-			score = 0.48
-			reason = "[CoT Rubric 仿真裁判] 执行阶段发生未恢复错误，未能完整闭环原定步骤。"
-		} else {
-			score = 0.91
-			reason = fmt.Sprintf("[CoT Rubric 仿真裁判] 1) 识别初始 PLAN 步骤；2) 追踪 %d 个工具调用与推理节点均按预期推进；3) 结论：高度遵循规划。", toolTotal)
-		}
-	default: // task_completion & general rubric
-		base := 0.88
-		if exp != "" {
-			sim := tokenOverlapSimilarity(out, exp)
-			base = 0.35 + sim*0.65
-		}
-		if hasError {
-			base -= 0.45
-		}
-		if hasLoop {
-			base -= 0.32
-		}
-		if toolTotal > 0 && toolOK < toolTotal {
-			base -= 0.15 * float64(toolTotal-toolOK) / float64(toolTotal)
-		}
-		if out == "" {
-			base = 0.0
-		}
-		score = math.Max(0.05, math.Min(0.98, base))
-		if score >= ev.PassThreshold {
-			reason = fmt.Sprintf("[CoT Rubric 仿真裁判] 1) 核对用户目标与最终回答核心要素一致；2) 工具执行成功率 %d/%d；3) 结论：成功完成用户任务 (PASS)。", toolOK, toolTotal)
-		} else {
-			reason = fmt.Sprintf("[CoT Rubric 仿真裁判] 1) 任务执行存在缺陷（错误=%v，死循环=%v）；2) 输出未能完整满足预期目标；3) 结论：未达标 (FAIL)。", hasError, hasLoop)
-		}
-	}
-
-	sc.ValueNumeric = math.Max(0, math.Min(1, score))
-	sc.Passed = sc.ValueNumeric >= ev.PassThreshold
-	if sc.Passed {
-		sc.ValueString = "PASS"
-	} else {
-		sc.ValueString = "FAIL"
-	}
-	sc.Reasoning = reason
+	return nil
 }
 
 // --- 4. Webhook Evaluator ---

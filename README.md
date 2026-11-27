@@ -11,7 +11,7 @@
 
 ## 快速启动（本地零依赖模式）
 
-### 1. 启动 Go 后端（默认端口 `:8080`，内置 SQLite 与演示数据）
+### 1. 启动 Go 后端（默认端口 `:8080`，内嵌 SQLite 零外部依赖）
 ```bash
 cd backend
 go run ./cmd/server

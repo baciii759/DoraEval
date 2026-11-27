@@ -20,9 +20,7 @@ const showAddItem = ref(false)
 const newItemForm = ref({ input: '', expected_output: '', trajectoryStr: '' })
 
 const showImport = ref(false)
-const jsonlText = ref(
-  `{"input":"帮我查询会员到期时间并续费一年","expected_output":"已查询会员将于下月到期，已为您续费 12 个月。","expected_trajectory":["query_member","renew_membership"]}\n{"input":"查询发票状态并发送至邮箱","expected_output":"发票已开具并发送至您的默认安全邮箱。","expected_trajectory":["query_invoice","send_invoice"]}`,
-)
+const jsonlText = ref('')
 
 async function loadDatasets(selectId?: string) {
   datasets.value = await api.listDatasets()
@@ -222,7 +220,7 @@ onMounted(() => loadDatasets())
       <div class="pixel-card max-w-xl w-full p-5 space-y-3">
         <h3 class="font-pixel text-sm">JSONL 批量导入测评集</h3>
         <p class="text-xs text-doraMuted">每行一条 JSON，支持 input / expected_output / expected_trajectory 字段。</p>
-        <textarea v-model="jsonlText" rows="6" class="pixel-textarea w-full font-mono text-xs"></textarea>
+        <textarea v-model="jsonlText" rows="6" placeholder='{"input":"...","expected_output":"...","expected_trajectory":["tool_a","tool_b"]}' class="pixel-textarea w-full font-mono text-xs"></textarea>
         <div class="flex justify-end gap-2">
           <button @click="showImport = false" class="pixel-btn text-xs">取消</button>
           <button @click="importJSONL" class="pixel-btn pixel-btn-gold text-xs">执行导入</button>

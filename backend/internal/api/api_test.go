@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"agenteval-platform/internal/api"
+	"agenteval-platform/internal/domain"
 	"agenteval-platform/internal/evaluator"
 	"agenteval-platform/internal/runner"
 	"agenteval-platform/internal/seed"
@@ -28,12 +29,24 @@ func TestFullPlatformAPIFlow(t *testing.T) {
 
 	eng := evaluator.NewEngine()
 	expRunner := runner.NewExperimentRunner(store, eng)
-	if err := seed.SeedDemoData(context.Background(), store, expRunner); err != nil {
-		t.Fatalf("seed: %v", err)
+	if err := seed.EnsureDefaults(context.Background(), store); err != nil {
+		t.Fatalf("init defaults: %v", err)
 	}
 
 	srv := api.NewServer(store, eng, expRunner, "")
 	router := srv.Router()
+
+	// Verify clean zero-mock startup state
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/overview", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("overview status=%d", w.Code)
+	}
+	var ov domain.OverviewMetrics
+	_ = json.Unmarshal(w.Body.Bytes(), &ov)
+	if ov.TotalTraces != 0 {
+		t.Fatalf("expected 0 traces on fresh DB, got %d", ov.TotalTraces)
+	}
 
 	// 1. OTLP Ingest
 	otlpBody := `{
@@ -45,7 +58,7 @@ func TestFullPlatformAPIFlow(t *testing.T) {
 			]}]
 		}]
 	}`
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewBufferString(otlpBody))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(w, req)
@@ -65,31 +78,55 @@ func TestFullPlatformAPIFlow(t *testing.T) {
 		t.Fatalf("expected 2 graph nodes, got %v", graphResp)
 	}
 
-	// 3. Compare Seeded Experiments (v1 vs v2)
+	// 3. Create Dataset, Item, and real HTTP Webhook test server for an end-to-end experiment
+	agentStub := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"output": "北京晴 22°C",
+			"tools":  []string{"get_weather"},
+		})
+	}))
+	defer agentStub.Close()
+
 	w = httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/experiments/compare?ids=exp_baseline_v1,exp_candidate_v2", nil))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/datasets", bytes.NewBufferString(`{"name":"Weather Suite"}`)))
+	var ds domain.Dataset
+	_ = json.Unmarshal(w.Body.Bytes(), &ds)
+
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/datasets/"+ds.ID+"/items", bytes.NewBufferString(`{"input":"查天气","expected_output":"北京晴 22°C","expected_trajectory":["get_weather"]}`)))
+
+	w = httptest.NewRecorder()
+	tgtJSON, _ := json.Marshal(map[string]any{
+		"name": "WeatherWebhookAgent", "type": "HTTP_WEBHOOK", "endpoint_url": agentStub.URL, "prompt_version": "v1.0",
+	})
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/targets", bytes.NewReader(tgtJSON)))
+	var tgt domain.AgentTarget
+	_ = json.Unmarshal(w.Body.Bytes(), &tgt)
+
+	expJSON, _ := json.Marshal(map[string]any{
+		"name": "Weather Regression", "dataset_id": ds.ID, "target_id": tgt.ID,
+		"evaluator_ids": []string{"ev_traj_match", "ev_loop_detect", "ev_pii_guard"}, "trials_per_item": 2, "auto_run": false,
+	})
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/experiments", bytes.NewReader(expJSON)))
+	var exp domain.Experiment
+	_ = json.Unmarshal(w.Body.Bytes(), &exp)
+
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/experiments/"+exp.ID+"/run?sync=true", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("compare status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("run experiment status=%d body=%s", w.Code, w.Body.String())
 	}
 
-	// 4. CI/CD Gate Check
+	// 4. CI Gate Check
 	w = httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/experiments/exp_candidate_v2/gate-check", bytes.NewBufferString(`{}`)))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/experiments/"+exp.ID+"/gate-check", bytes.NewBufferString(`{"rules":[{"metric":"pass_at_1","operator":">=","value":1.0}]}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("gate-check status=%d", w.Code)
 	}
-
-	// 5. Calibration Report
-	w = httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/evaluators/ev_task_comp/calibration", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("calibration status=%d body=%s", w.Code, w.Body.String())
-	}
-
-	// 6. Overview Analytics
-	w = httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/overview", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("overview status=%d", w.Code)
+	var gate domain.GateCheckResult
+	_ = json.Unmarshal(w.Body.Bytes(), &gate)
+	if !gate.Passed {
+		t.Fatalf("expected gate check pass, got %+v", gate)
 	}
 }

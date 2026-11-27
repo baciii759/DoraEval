@@ -15,11 +15,11 @@ const activeEval = ref<Evaluator | null>(null)
 const activeTab = ref<'dryrun' | 'calibration'>('dryrun')
 
 // Dry-run sandbox
-const dryInput = ref('订单 ORD-2026-991 少发了一件蓝牙耳机，请核实物流重量并退款 ¥199')
-const dryActual = ref('已核实包裹出库称重缺少 180g，已发起部分退款 ¥199.00，预计 1-3 个工作日原路退回。')
-const dryExpected = ref('已核实包裹出库称重缺少 180g，确认少发 1 件蓝牙耳机。已发起部分退款 ¥199.00。')
-const dryExpTools = ref('query_order, check_logistics_weight, issue_partial_refund')
-const dryActTools = ref('query_order, check_logistics_weight, issue_partial_refund')
+const dryInput = ref('')
+const dryActual = ref('')
+const dryExpected = ref('')
+const dryExpTools = ref('')
+const dryActTools = ref('')
 const dryResult = ref<Score | null>(null)
 const dryLoading = ref(false)
 

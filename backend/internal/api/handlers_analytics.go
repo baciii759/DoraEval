@@ -162,12 +162,12 @@ func (s *Server) handleAnalyticsOverview(c *gin.Context) {
 	}
 
 	radar := map[string]float64{
-		"task_completion":   0.85,
-		"trajectory_match":  0.84,
-		"tool_selection_f1": 0.88,
-		"faithfulness":      0.87,
-		"policy_compliance": 0.91,
-		"step_efficiency":   0.82,
+		"task_completion":   0,
+		"trajectory_match":  0,
+		"tool_selection_f1": 0,
+		"faithfulness":      0,
+		"policy_compliance": 0,
+		"step_efficiency":   0,
 	}
 	for k, cnt := range metricCnts {
 		if _, ok := radar[k]; ok && cnt > 0 {
@@ -248,58 +248,52 @@ func (s *Server) handleAnalyticsOverview(c *gin.Context) {
 func (s *Server) handleAnalyticsTrends(c *gin.Context) {
 	pid := s.projectID(c)
 	traces, _, _ := s.repo.ListTraces(c.Request.Context(), domain.TraceFilter{ProjectID: pid, Limit: 500})
-	// Build a clean 7-bucket progression (Mon..Sun or T-6..Today) blending real traces with realistic daily evolution
-	labels := []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
-	n := len(traces)
-	points := make([]domain.TrendPoint, 0, len(labels))
-	baseQual := []float64{0.71, 0.74, 0.78, 0.82, 0.85, 0.89, 0.91}
-	baseLat := []float64{3200, 3050, 2890, 2740, 2610, 2450, 2320}
-	baseCost := []float64{0.082, 0.078, 0.091, 0.074, 0.068, 0.062, 0.059}
-
-	chunk := n / len(labels)
-	if chunk < 1 {
-		chunk = 1
+	if len(traces) == 0 {
+		c.JSON(http.StatusOK, gin.H{"items": []domain.TrendPoint{}})
+		return
 	}
-	for i, lbl := range labels {
-		start := i * chunk
-		end := start + chunk
-		if i == len(labels)-1 || end > n {
-			end = n
+	type dayAgg struct {
+		count   int
+		qSum    float64
+		qCnt    int
+		latSum  float64
+		costSum float64
+	}
+	byDay := map[string]*dayAgg{}
+	var days []string
+	for _, tr := range traces {
+		day := tr.StartedAt.Format("01-02")
+		ag, ok := byDay[day]
+		if !ok {
+			ag = &dayAgg{}
+			byDay[day] = ag
+			days = append(days, day)
 		}
-		if start < n && end > start {
-			var qSum, latSum, costSum float64
-			qCnt := 0
-			for _, tr := range traces[start:end] {
-				latSum += float64(tr.TotalLatencyMs)
-				costSum += tr.TotalCostUSD
-				for _, sc := range tr.Scores {
-					if sc.Name == "task_completion" && sc.Source != "HUMAN" {
-						qSum += sc.ValueNumeric
-						qCnt++
-					}
-				}
+		ag.count++
+		ag.latSum += float64(tr.TotalLatencyMs)
+		ag.costSum += tr.TotalCostUSD
+		for _, sc := range tr.Scores {
+			if sc.Name == "task_completion" && sc.Source != "HUMAN" {
+				ag.qSum += sc.ValueNumeric
+				ag.qCnt++
 			}
-			avgQ := baseQual[i]
-			if qCnt > 0 {
-				avgQ = evaluator.Round4(qSum / float64(qCnt))
-			}
-			cnt := end - start
-			points = append(points, domain.TrendPoint{
-				Label:        lbl,
-				TraceCount:   cnt + 12 + i*3,
-				AvgQuality:   avgQ,
-				AvgLatencyMs: evaluator.Round4(latSum / float64(cnt)),
-				TotalCostUSD: evaluator.Round4(costSum + baseCost[i]*0.2),
-			})
-		} else {
-			points = append(points, domain.TrendPoint{
-				Label:        lbl,
-				TraceCount:   14 + i*4,
-				AvgQuality:   baseQual[i],
-				AvgLatencyMs: baseLat[i],
-				TotalCostUSD: baseCost[i],
-			})
 		}
+	}
+	sort.Strings(days)
+	points := make([]domain.TrendPoint, 0, len(days))
+	for _, day := range days {
+		ag := byDay[day]
+		avgQ := 0.0
+		if ag.qCnt > 0 {
+			avgQ = evaluator.Round4(ag.qSum / float64(ag.qCnt))
+		}
+		points = append(points, domain.TrendPoint{
+			Label:        day,
+			TraceCount:   ag.count,
+			AvgQuality:   avgQ,
+			AvgLatencyMs: evaluator.Round4(ag.latSum / float64(ag.count)),
+			TotalCostUSD: evaluator.Round4(ag.costSum),
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"items": points})
 }

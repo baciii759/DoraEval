@@ -14,6 +14,19 @@ const activeQueue = ref<AnnotationQueue | null>(null)
 const tasks = ref<AnnotationTask[]>([])
 const activeTask = ref<AnnotationTask | null>(null)
 const datasets = ref<Dataset[]>([])
+const showNewQueue = ref(false)
+const newQueueName = ref('')
+const newQueueDesc = ref('')
+
+async function createQueue() {
+  if (!newQueueName.value.trim()) return
+  const q = await api.createAnnotationQueue({ name: newQueueName.value, description: newQueueDesc.value })
+  showNewQueue.value = false
+  newQueueName.value = ''
+  newQueueDesc.value = ''
+  await loadAll()
+  await selectQueue(q)
+}
 
 // Review form state
 const rubricScores = ref<Record<string, number>>({
@@ -120,7 +133,7 @@ const completedList = computed(() => tasks.value.filter((t) => t.status !== 'PEN
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 flex-wrap">
         <button
           v-for="q in queues"
           :key="q.id"
@@ -130,6 +143,19 @@ const completedList = computed(() => tasks.value.filter((t) => t.status !== 'PEN
         >
           {{ q.name }} ({{ q.pending_count }} 待审 / {{ q.completed_count }} 完成)
         </button>
+        <button @click="showNewQueue = true" class="pixel-btn pixel-btn-gold text-xs">+ 新建队列</button>
+      </div>
+    </div>
+
+    <div v-if="showNewQueue" class="fixed inset-0 z-50 bg-doraInk/50 flex items-center justify-center p-4" @click.self="showNewQueue = false">
+      <div class="pixel-card max-w-md w-full p-5 space-y-3">
+        <h3 class="font-pixel text-sm">新建人工标注队列</h3>
+        <input v-model="newQueueName" placeholder="队列名称（如 生产 Bad Case 复核）" class="pixel-input w-full" />
+        <textarea v-model="newQueueDesc" rows="2" placeholder="说明" class="pixel-textarea w-full"></textarea>
+        <div class="flex justify-end gap-2">
+          <button @click="showNewQueue = false" class="pixel-btn text-xs">取消</button>
+          <button @click="createQueue" class="pixel-btn pixel-btn-blue text-xs">创建队列</button>
+        </div>
       </div>
     </div>
 

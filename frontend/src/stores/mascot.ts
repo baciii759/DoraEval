@@ -55,7 +55,7 @@ export const useMascotStore = defineStore('mascot', () => {
   const state = ref<MascotState>('IDLE')
   const message = ref<string>(DEFAULT_MESSAGES.IDLE)
   const soundEnabled = ref<boolean>(false)
-  const dorayakiCount = ref<number>(12)
+  const dorayakiCount = ref<number>(0)
   let resetTimer: ReturnType<typeof setTimeout> | null = null
 
   function setState(next: MascotState, customMsg?: string, autoResetMs = 0) {

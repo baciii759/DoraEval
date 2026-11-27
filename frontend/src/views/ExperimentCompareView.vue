@@ -25,10 +25,8 @@ async function init() {
     baseId.value = parts[0]
     candId.value = parts[1]
   } else if (experiments.value.length >= 2) {
-    const v1 = experiments.value.find((e) => e.id === 'exp_baseline_v1')
-    const v2 = experiments.value.find((e) => e.id === 'exp_candidate_v2')
-    baseId.value = v1?.id || experiments.value[1].id
-    candId.value = v2?.id || experiments.value[0].id
+    baseId.value = experiments.value[1].id
+    candId.value = experiments.value[0].id
   }
   await runCompare()
 }
