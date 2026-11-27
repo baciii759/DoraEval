@@ -1,5 +1,6 @@
 import axios from 'axios'
 import type {
+  AgentRuntimeBundle,
   AgentTarget,
   AnnotationQueue,
   AnnotationTask,
@@ -14,10 +15,13 @@ import type {
   GateCheckResult,
   GateRule,
   JudgeSettings,
+  MCPServer,
   OnlineEvalRule,
   OverviewMetrics,
   ParetoPoint,
+  PromptAsset,
   Score,
+  SkillAsset,
   Trace,
   TraceGraph,
   TrendPoint,
@@ -122,4 +126,41 @@ export const api = {
   getJudgeSettings: () => http.get<JudgeSettings>('/settings/judge').then((r) => r.data),
   updateJudgeSettings: (payload: Partial<JudgeSettings>) =>
     http.put<JudgeSettings>('/settings/judge', payload).then((r) => r.data),
+
+  // Hosted System Prompts
+  listPrompts: () => http.get<{ items: PromptAsset[] }>('/prompts').then((r) => r.data.items),
+  createPrompt: (payload: any) => http.post<PromptAsset>('/prompts', payload).then((r) => r.data),
+  deletePrompt: (id: string) => http.delete(`/prompts/${id}`).then((r) => r.data),
+  createPromptVersion: (id: string, payload: any) =>
+    http.post<PromptAsset>(`/prompts/${id}/versions`, payload).then((r) => r.data),
+  activatePromptVersion: (id: string, version: number) =>
+    http.post<PromptAsset>(`/prompts/${id}/activate`, { version }).then((r) => r.data),
+  renderPrompt: (id: string, variables: Record<string, string>, version?: number) =>
+    http.post<{ rendered: string }>(`/prompts/${id}/render`, { variables, version }).then((r) => r.data),
+
+  // Hosted Skills (SKILL.md)
+  listSkills: () => http.get<{ items: SkillAsset[] }>('/skills').then((r) => r.data.items),
+  createSkill: (payload: Partial<SkillAsset>) => http.post<SkillAsset>('/skills', payload).then((r) => r.data),
+  updateSkill: (id: string, payload: Partial<SkillAsset>) =>
+    http.put<SkillAsset>(`/skills/${id}`, payload).then((r) => r.data),
+  deleteSkill: (id: string) => http.delete(`/skills/${id}`).then((r) => r.data),
+
+  // Hosted MCP Servers
+  listMCPServers: () => http.get<{ items: MCPServer[] }>('/mcp-servers').then((r) => r.data.items),
+  createMCPServer: (payload: Partial<MCPServer>) => http.post<MCPServer>('/mcp-servers', payload).then((r) => r.data),
+  updateMCPServer: (id: string, payload: Partial<MCPServer>) =>
+    http.put<MCPServer>(`/mcp-servers/${id}`, payload).then((r) => r.data),
+  deleteMCPServer: (id: string) => http.delete(`/mcp-servers/${id}`).then((r) => r.data),
+  pingMCPServer: (id: string) => http.post<MCPServer>(`/mcp-servers/${id}/ping`).then((r) => r.data),
+  exportMCPConfig: (slugs?: string[]) =>
+    http
+      .get<{ mcpServers: Record<string, any> }>('/mcp-servers/export-config', {
+        params: slugs?.length ? { slugs: slugs.join(',') } : undefined,
+      })
+      .then((r) => r.data),
+
+  // Runtime Bundle
+  getRegistryBundle: (params: { prompt_slug?: string; skill_slugs?: string; mcp_slugs?: string }) =>
+    http.get<AgentRuntimeBundle>('/registry/bundle', { params }).then((r) => r.data),
+  apiBaseUrl: () => `${window.location.origin}${pathPrefix}/api/v1`,
 }

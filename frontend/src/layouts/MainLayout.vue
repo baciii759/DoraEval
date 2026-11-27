@@ -15,6 +15,7 @@ const showAnywhereDoor = ref(false)
 const navItems = [
   { path: '/dashboard', label: 'Dashboard', zh: '总览看板', icon: 'home' as const },
   { path: '/traces', label: 'Traces', zh: 'Trace 链路', icon: 'trace' as const },
+  { path: '/registry', label: '4D Pocket', zh: 'Prompt/Skill/MCP', icon: 'star' as const },
   { path: '/datasets', label: 'Datasets', zh: '测评数据集', icon: 'bread' as const },
   { path: '/evaluators', label: 'Evaluators', zh: '测评器中心', icon: 'magnifier' as const },
   { path: '/experiments', label: 'Experiments', zh: '实验与对比', icon: 'flask' as const },
@@ -49,10 +50,10 @@ function handleSearch() {
             <PixelGadgetIcon name="bell" :size="24" />
           </div>
           <div>
-            <div class="font-pixel text-base leading-tight tracking-tight text-white drop-shadow-[2px_2px_0_#1D2B53]">
+            <div class="font-pixel-retro text-lg leading-tight tracking-tight text-white drop-shadow-[2px_2px_0_#162447]">
               DoraEval
             </div>
-            <div class="text-[10px] font-mono text-[#E0F4FF]">22nd Century Agent Eval</div>
+            <div class="text-[11px] font-medium text-[#E0F4FF]">22nd Century Agent Eval</div>
           </div>
         </div>
 

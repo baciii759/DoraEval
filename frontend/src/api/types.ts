@@ -383,3 +383,84 @@ export interface FailureModeStat {
   count: number
   percentage: number
 }
+
+// --- Agent Asset Hosting: System Prompts, Skills, MCP Servers ---
+
+export interface PromptVersion {
+  id: string
+  prompt_id: string
+  version: number
+  content: string
+  variables: string[]
+  model_hint: string
+  commit_message: string
+  created_at: string
+}
+
+export interface PromptAsset {
+  id: string
+  project_id: string
+  name: string
+  slug: string
+  description: string
+  tags: string[]
+  active_version: number
+  latest_version: number
+  active_content?: string
+  variables?: string[]
+  versions?: PromptVersion[]
+  created_at: string
+  updated_at: string
+}
+
+export interface SkillAsset {
+  id: string
+  project_id: string
+  name: string
+  slug: string
+  version: string
+  description: string
+  category: string
+  tags: string[]
+  skill_md: string
+  resources: Record<string, string>
+  required_tools: string[]
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface MCPToolDef {
+  name: string
+  description: string
+  input_schema?: Record<string, any>
+}
+
+export interface MCPServer {
+  id: string
+  project_id: string
+  name: string
+  slug: string
+  description: string
+  version: string
+  transport: 'streamable_http' | 'sse' | 'stdio' | string
+  endpoint_url: string
+  command: string
+  args: string[]
+  headers: Record<string, string>
+  env: Record<string, string>
+  tools: MCPToolDef[]
+  enabled: boolean
+  health_status: 'UNKNOWN' | 'HEALTHY' | 'UNREACHABLE' | string
+  last_error?: string
+  last_checked_at?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AgentRuntimeBundle {
+  prompt?: PromptAsset
+  skills: SkillAsset[]
+  mcpServers: Record<string, any>
+  generated_at: string
+}

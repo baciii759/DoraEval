@@ -129,4 +129,69 @@ func TestFullPlatformAPIFlow(t *testing.T) {
 	if !gate.Passed {
 		t.Fatalf("expected gate check pass, got %+v", gate)
 	}
+
+	// 5. Hosted System Prompt: create, version, render by slug
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/prompts", bytes.NewBufferString(`{"name":"Support System","slug":"support-sys","content":"You are {{role}} for {{brand}}."}`)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create prompt status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/prompts/by-slug/support-sys?var_role=Agent&var_brand=DoraEval", nil))
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("You are Agent for DoraEval.")) {
+		t.Fatalf("prompt by-slug render failed: %s", w.Body.String())
+	}
+
+	// 6. Hosted Skill (SKILL.md) + raw export
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/skills", bytes.NewBufferString(`{"name":"Code Review","slug":"code-review","description":"Strict PR review","skill_md":"# Steps\n1. Check tests"}`)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create skill status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/skills/by-slug/code-review/raw", nil))
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("name: code-review")) {
+		t.Fatalf("skill raw export failed: %s", w.Body.String())
+	}
+
+	// 7. Hosted MCP Server + real JSON-RPC tools/list Ping + Runtime Bundle
+	mcpStub := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": 1,
+			"result": map[string]any{
+				"tools": []map[string]any{
+					{"name": "query_order", "description": "Fetch order details"},
+				},
+			},
+		})
+	}))
+	defer mcpStub.Close()
+
+	mcpPayload, _ := json.Marshal(map[string]any{
+		"name": "Order MCP", "slug": "order-mcp", "transport": "streamable_http", "endpoint_url": mcpStub.URL,
+	})
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/mcp-servers", bytes.NewReader(mcpPayload)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create mcp status=%d body=%s", w.Code, w.Body.String())
+	}
+	var mcp domain.MCPServer
+	_ = json.Unmarshal(w.Body.Bytes(), &mcp)
+
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/mcp-servers/"+mcp.ID+"/ping", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("ping mcp status=%d", w.Code)
+	}
+	var pinged domain.MCPServer
+	_ = json.Unmarshal(w.Body.Bytes(), &pinged)
+	if pinged.HealthStatus != "HEALTHY" || len(pinged.Tools) != 1 || pinged.Tools[0].Name != "query_order" {
+		t.Fatalf("expected HEALTHY mcp with 1 discovered tool, got %+v", pinged)
+	}
+
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/registry/bundle?prompt_slug=support-sys&skill_slugs=code-review&mcp_slugs=order-mcp", nil))
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("order-mcp")) {
+		t.Fatalf("bundle failed: %s", w.Body.String())
+	}
 }

@@ -462,7 +462,30 @@ jobs:
 
 ---
 
-## 8. 常见问题排查（FAQ）
+## 8. 托管资产动态拉取（System Prompt / Skill / MCP / Runtime Bundle）
+
+在控制台 **「4D Pocket · 资产托管中心」** 托管 System Prompt、Skill (`SKILL.md`) 与 MCP Server 后，你的 Agent 可在启动或运行时通过以下无状态 HTTP 接口实现热加载：
+
+- **拉取活跃 System Prompt（支持 `?var_xxx=...` 动态变量渲染）**：
+  ```bash
+  curl -s "https://<YOUR_DOMAIN>/doraeval/api/v1/prompts/by-slug/support-sys?var_role=Agent"
+  ```
+- **拉取标准 `SKILL.md` 纯文本（含 YAML Frontmatter）**：
+  ```bash
+  curl -s "https://<YOUR_DOMAIN>/doraeval/api/v1/skills/by-slug/code-review/raw" > .agent/skills/code-review/SKILL.md
+  ```
+- **导出标准 MCP 客户端配置（`mcpServers` JSON）**：
+  ```bash
+  curl -s "https://<YOUR_DOMAIN>/doraeval/api/v1/mcp-servers/export-config" > mcp.json
+  ```
+- **一次性拉取完整 Agent Runtime Bundle（Prompt + 多 Skills + 多 MCP）**：
+  ```bash
+  curl -s "https://<YOUR_DOMAIN>/doraeval/api/v1/registry/bundle?prompt_slug=support-sys&skill_slugs=code-review&mcp_slugs=order-mcp"
+  ```
+
+---
+
+## 9. 常见问题排查（FAQ）
 
 - **Q1：上报的 Trace 为什么在 DAG 图里没有展示工具节点？**
   - 请确认工具 Span 的 `type` 为 `TOOL`（Batch 模式），或 OTLP 属性包含 `gen_ai.operation.name=execute_tool` / `openinference.span.kind=TOOL` / `gen_ai.tool.name`。

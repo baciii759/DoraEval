@@ -18,6 +18,7 @@ const router = createRouter({
         { path: 'experiments/compare', name: 'experiment-compare', component: () => import('../views/ExperimentCompareView.vue') },
         { path: 'annotations', name: 'annotations', component: () => import('../views/AnnotationsView.vue') },
         { path: 'online-evals', name: 'online-evals', component: () => import('../views/OnlineEvalsView.vue') },
+        { path: 'registry', name: 'registry', component: () => import('../views/RegistryView.vue') },
         { path: 'targets', name: 'targets', component: () => import('../views/TargetsView.vue') },
       ],
     },

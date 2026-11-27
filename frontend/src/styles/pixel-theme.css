@@ -8,27 +8,56 @@
   --pixel-blue-light: #E0F4FF;
   --pixel-canvas: #EAF6FF;
   --pixel-surface: #FFFDF7;
-  --pixel-ink: #1D2B53;
-  --pixel-ink-muted: #5B6E96;
+  --pixel-ink: #162447;
+  --pixel-ink-muted: #475569;
   --pixel-pink: #FF6B9D;
   --pixel-pink-dark: #D84A7A;
   --pixel-gold: #FFD400;
   --pixel-dorayaki: #D97706;
-  --pixel-red: #E63946;
-  --pixel-green: #16A34A;
-  --pixel-purple: #7C3AED;
-  --font-pixel: "Silkscreen", "JetBrains Mono", "Microsoft YaHei", monospace;
-  --font-body: "JetBrains Mono", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --pixel-red: #DC2626;
+  --pixel-green: #15803D;
+  --pixel-purple: #6D28D9;
+
+  /* Readability-first Pixel-Modern Typography Stack */
+  --font-pixel-accent: "Silkscreen", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-ui: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
 body {
-  font-family: var(--font-body);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.6;
   background-color: var(--pixel-canvas);
   color: var(--pixel-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
+/* Crisp UI headings: keep pixel boldness & structure without unreadable Chinese/English mismatch */
 .font-pixel {
-  font-family: var(--font-pixel);
+  font-family: var(--font-ui);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pure 8-bit pixel display font reserved for brand logo & ASCII badges */
+.font-pixel-retro {
+  font-family: var(--font-pixel-accent);
+  letter-spacing: 0.02em;
+}
+
+.font-mono,
+code,
+pre {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+pre {
+  line-height: 1.6;
 }
 
 .pixel-grid-bg {
@@ -57,12 +86,13 @@ body {
   justify-content: center;
   gap: 6px;
   padding: 7px 14px;
-  border: 3px solid var(--pixel-ink);
+  border: 2.5px solid var(--pixel-ink);
   box-shadow: 3px 3px 0px var(--pixel-ink);
   border-radius: 3px;
-  font-family: var(--font-pixel);
-  font-size: 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
   font-weight: 700;
+  line-height: 1.3;
   background: var(--pixel-surface);
   color: var(--pixel-ink);
   cursor: pointer;
@@ -95,7 +125,7 @@ body {
 
 .pixel-btn-pink {
   background: var(--pixel-pink);
-  color: #1D2B53;
+  color: #162447;
 }
 .pixel-btn-pink:hover:not(:disabled) {
   background: #FF5590;
@@ -103,16 +133,16 @@ body {
 
 .pixel-btn-gold {
   background: var(--pixel-gold);
-  color: #1D2B53;
+  color: #162447;
 }
 
 .pixel-btn-green {
-  background: #22C55E;
+  background: #16A34A;
   color: #ffffff;
 }
 
 .pixel-btn-red {
-  background: var(--pixel-red);
+  background: #DC2626;
   color: #ffffff;
 }
 
@@ -121,32 +151,39 @@ body {
 .pixel-textarea {
   background: #ffffff;
   border: 2.5px solid var(--pixel-ink);
-  box-shadow: inset 2px 2px 0px rgba(29, 43, 83, 0.08);
+  box-shadow: inset 2px 2px 0px rgba(22, 36, 71, 0.06);
   border-radius: 3px;
-  padding: 6px 10px;
-  font-size: 13px;
+  padding: 8px 12px;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  line-height: 1.5;
   color: var(--pixel-ink);
   outline: none;
+}
+
+.pixel-input::placeholder,
+.pixel-textarea::placeholder {
+  color: #94A3B8;
 }
 
 .pixel-input:focus,
 .pixel-select:focus,
 .pixel-textarea:focus {
   border-color: var(--pixel-blue);
-  box-shadow: 0 0 0 2px rgba(0, 158, 227, 0.25);
+  box-shadow: 0 0 0 2px rgba(0, 158, 227, 0.22);
 }
 
 .pixel-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border: 2px solid var(--pixel-ink);
   border-radius: 3px;
-  font-family: var(--font-pixel);
-  font-size: 10px;
+  font-family: var(--font-ui);
+  font-size: 11px;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
@@ -159,18 +196,20 @@ body {
 .pixel-table thead th {
   background: var(--pixel-ink);
   color: #ffffff;
-  font-family: var(--font-pixel);
-  font-size: 11px;
-  letter-spacing: 0.03em;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   text-align: left;
-  padding: 9px 12px;
+  padding: 11px 14px;
   border-bottom: 3px solid var(--pixel-ink);
 }
 
 .pixel-table tbody td {
-  padding: 9px 12px;
+  padding: 11px 14px;
   border-bottom: 2px solid #D7EAF7;
-  font-size: 12.5px;
+  font-size: 13.5px;
+  line-height: 1.55;
   vertical-align: middle;
 }
 
@@ -185,11 +224,11 @@ body {
 }
 ::-webkit-scrollbar-track {
   background: #D9EEF9;
-  border-left: 2px solid #1D2B53;
+  border-left: 2px solid #162447;
 }
 ::-webkit-scrollbar-thumb {
   background: #009EE3;
-  border: 2px solid #1D2B53;
+  border: 2px solid #162447;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #0077B6;

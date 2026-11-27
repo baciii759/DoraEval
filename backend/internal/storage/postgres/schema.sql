@@ -132,3 +132,69 @@ CREATE TABLE IF NOT EXISTS online_eval_rules (
     last_triggered_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS prompts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    active_version INT NOT NULL DEFAULT 1,
+    latest_version INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(project_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS prompt_versions (
+    id TEXT PRIMARY KEY,
+    prompt_id TEXT NOT NULL REFERENCES prompts(id) ON DELETE CASCADE,
+    version INT NOT NULL,
+    content TEXT NOT NULL,
+    variables_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    model_hint TEXT DEFAULT '',
+    commit_message TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    description TEXT DEFAULT '',
+    category TEXT DEFAULT 'general',
+    tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    skill_md TEXT NOT NULL,
+    resources_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    required_tools_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(project_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    transport TEXT NOT NULL DEFAULT 'streamable_http',
+    endpoint_url TEXT DEFAULT '',
+    command TEXT DEFAULT '',
+    args_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    env_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    tools_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    health_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    last_error TEXT DEFAULT '',
+    last_checked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(project_id, slug)
+);

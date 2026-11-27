@@ -118,6 +118,32 @@ func (s *Server) Router() *gin.Engine {
 		api.GET("/analytics/trends", s.handleAnalyticsTrends)
 		api.GET("/analytics/pareto", s.handleAnalyticsPareto)
 		api.GET("/analytics/failure-modes", s.handleAnalyticsFailureModes)
+
+		// Agent Asset Hosting: System Prompts, Skills (SKILL.md), MCP Servers & Runtime Bundle
+		api.GET("/prompts", s.handleListPrompts)
+		api.POST("/prompts", s.handleCreatePrompt)
+		api.GET("/prompts/by-slug/:slug", s.handleGetPromptBySlug)
+		api.GET("/prompts/:id", s.handleGetPrompt)
+		api.DELETE("/prompts/:id", s.handleDeletePrompt)
+		api.POST("/prompts/:id/versions", s.handleCreatePromptVersion)
+		api.POST("/prompts/:id/activate", s.handleActivatePromptVersion)
+		api.POST("/prompts/:id/render", s.handleRenderPrompt)
+
+		api.GET("/skills", s.handleListSkills)
+		api.POST("/skills", s.handleCreateSkill)
+		api.GET("/skills/by-slug/:slug", s.handleGetSkillBySlug)
+		api.GET("/skills/by-slug/:slug/raw", s.handleGetSkillRawMD)
+		api.PUT("/skills/:id", s.handleUpdateSkill)
+		api.DELETE("/skills/:id", s.handleDeleteSkill)
+
+		api.GET("/mcp-servers", s.handleListMCPServers)
+		api.POST("/mcp-servers", s.handleCreateMCPServer)
+		api.GET("/mcp-servers/export-config", s.handleExportMCPConfig)
+		api.PUT("/mcp-servers/:id", s.handleUpdateMCPServer)
+		api.DELETE("/mcp-servers/:id", s.handleDeleteMCPServer)
+		api.POST("/mcp-servers/:id/ping", s.handlePingMCPServer)
+
+		api.GET("/registry/bundle", s.handleRegistryBundle)
 	}
 
 	// Serve built Vue 3 SPA when STATIC_DIR is configured (production single-port mode)

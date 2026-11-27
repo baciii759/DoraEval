@@ -74,4 +74,28 @@ type Repository interface {
 	// Settings
 	GetJudgeSettings(ctx context.Context) (*JudgeSettings, error)
 	SaveJudgeSettings(ctx context.Context, settings *JudgeSettings) error
+
+	// Hosted System Prompts
+	CreatePrompt(ctx context.Context, p *PromptAsset, firstVer *PromptVersion) error
+	UpdatePrompt(ctx context.Context, p *PromptAsset) error
+	DeletePrompt(ctx context.Context, id string) error
+	ListPrompts(ctx context.Context, projectID string) ([]PromptAsset, error)
+	GetPrompt(ctx context.Context, id string) (*PromptAsset, error)
+	GetPromptBySlug(ctx context.Context, projectID, slug string) (*PromptAsset, error)
+	CreatePromptVersion(ctx context.Context, v *PromptVersion) error
+	ListPromptVersions(ctx context.Context, promptID string) ([]PromptVersion, error)
+
+	// Hosted Skills (SKILL.md)
+	SaveSkill(ctx context.Context, sk *SkillAsset) error
+	DeleteSkill(ctx context.Context, id string) error
+	ListSkills(ctx context.Context, projectID string) ([]SkillAsset, error)
+	GetSkill(ctx context.Context, id string) (*SkillAsset, error)
+	GetSkillBySlug(ctx context.Context, projectID, slug string) (*SkillAsset, error)
+
+	// Hosted MCP Servers
+	SaveMCPServer(ctx context.Context, m *MCPServer) error
+	DeleteMCPServer(ctx context.Context, id string) error
+	ListMCPServers(ctx context.Context, projectID string) ([]MCPServer, error)
+	GetMCPServer(ctx context.Context, id string) (*MCPServer, error)
+	GetMCPServerBySlug(ctx context.Context, projectID, slug string) (*MCPServer, error)
 }

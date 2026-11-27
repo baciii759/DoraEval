@@ -252,6 +252,73 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	key TEXT PRIMARY KEY,
 	value_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS prompts (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	tags_json TEXT DEFAULT '[]',
+	active_version INTEGER DEFAULT 1,
+	latest_version INTEGER DEFAULT 1,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	UNIQUE(project_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS prompt_versions (
+	id TEXT PRIMARY KEY,
+	prompt_id TEXT NOT NULL,
+	version INTEGER NOT NULL,
+	content TEXT NOT NULL,
+	variables_json TEXT DEFAULT '[]',
+	model_hint TEXT DEFAULT '',
+	commit_message TEXT DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_versions ON prompt_versions(prompt_id, version DESC);
+
+CREATE TABLE IF NOT EXISTS skills (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	version TEXT DEFAULT '1.0.0',
+	description TEXT DEFAULT '',
+	category TEXT DEFAULT 'general',
+	tags_json TEXT DEFAULT '[]',
+	skill_md TEXT NOT NULL,
+	resources_json TEXT DEFAULT '{}',
+	required_tools_json TEXT DEFAULT '[]',
+	enabled INTEGER DEFAULT 1,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	UNIQUE(project_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	description TEXT DEFAULT '',
+	version TEXT DEFAULT '1.0.0',
+	transport TEXT NOT NULL DEFAULT 'streamable_http',
+	endpoint_url TEXT DEFAULT '',
+	command TEXT DEFAULT '',
+	args_json TEXT DEFAULT '[]',
+	headers_json TEXT DEFAULT '{}',
+	env_json TEXT DEFAULT '{}',
+	tools_json TEXT DEFAULT '[]',
+	enabled INTEGER DEFAULT 1,
+	health_status TEXT DEFAULT 'UNKNOWN',
+	last_error TEXT DEFAULT '',
+	last_checked_at DATETIME,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	UNIQUE(project_id, slug)
+);
 `
 	_, err := s.db.Exec(ddl)
 	return err
@@ -1195,4 +1262,366 @@ func (s *Store) SaveJudgeSettings(ctx context.Context, st *domain.JudgeSettings)
 	st.HasAPIKey = st.APIKey != ""
 	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO kv_settings (key, value_json) VALUES ('judge_settings', ?)`, marshalJSON(st, "{}"))
 	return err
+}
+
+// --- Hosted System Prompts ---
+
+func (s *Store) CreatePrompt(ctx context.Context, p *domain.PromptAsset, firstVer *domain.PromptVersion) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO prompts (id, project_id, name, slug, description, tags_json, active_version, latest_version, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.ProjectID, p.Name, p.Slug, p.Description, marshalJSON(p.Tags, "[]"),
+		p.ActiveVersion, p.LatestVersion, p.CreatedAt, p.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+	if firstVer != nil {
+		_, err = tx.ExecContext(ctx, `
+INSERT INTO prompt_versions (id, prompt_id, version, content, variables_json, model_hint, commit_message, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			firstVer.ID, firstVer.PromptID, firstVer.Version, firstVer.Content,
+			marshalJSON(firstVer.Variables, "[]"), firstVer.ModelHint, firstVer.CommitMessage, firstVer.CreatedAt,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UpdatePrompt(ctx context.Context, p *domain.PromptAsset) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE prompts SET name=?, slug=?, description=?, tags_json=?, active_version=?, latest_version=?, updated_at=?
+WHERE id=?`,
+		p.Name, p.Slug, p.Description, marshalJSON(p.Tags, "[]"),
+		p.ActiveVersion, p.LatestVersion, p.UpdatedAt, p.ID,
+	)
+	return err
+}
+
+func (s *Store) DeletePrompt(ctx context.Context, id string) error {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM prompt_versions WHERE prompt_id = ?`, id)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM prompts WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) CreatePromptVersion(ctx context.Context, v *domain.PromptVersion) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO prompt_versions (id, prompt_id, version, content, variables_json, model_hint, commit_message, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.ID, v.PromptID, v.Version, v.Content, marshalJSON(v.Variables, "[]"),
+		v.ModelHint, v.CommitMessage, v.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListPromptVersions(ctx context.Context, promptID string) ([]domain.PromptVersion, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, prompt_id, version, content, variables_json, model_hint, commit_message, created_at
+FROM prompt_versions WHERE prompt_id = ? ORDER BY version DESC`, promptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.PromptVersion
+	for rows.Next() {
+		var v domain.PromptVersion
+		var varsJSON string
+		if err := rows.Scan(&v.ID, &v.PromptID, &v.Version, &v.Content, &varsJSON, &v.ModelHint, &v.CommitMessage, &v.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(varsJSON), &v.Variables)
+		if v.Variables == nil {
+			v.Variables = []string{}
+		}
+		res = append(res, v)
+	}
+	return res, nil
+}
+
+func (s *Store) hydratePrompt(ctx context.Context, p *domain.PromptAsset) {
+	vers, err := s.ListPromptVersions(ctx, p.ID)
+	if err != nil {
+		return
+	}
+	p.Versions = vers
+	for _, v := range vers {
+		if v.Version == p.ActiveVersion {
+			p.ActiveContent = v.Content
+			p.Variables = v.Variables
+			break
+		}
+	}
+	if p.ActiveContent == "" && len(vers) > 0 {
+		p.ActiveContent = vers[0].Content
+		p.Variables = vers[0].Variables
+	}
+}
+
+func (s *Store) ListPrompts(ctx context.Context, projectID string) ([]domain.PromptAsset, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, slug, description, tags_json, active_version, latest_version, created_at, updated_at
+FROM prompts WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.PromptAsset
+	for rows.Next() {
+		var p domain.PromptAsset
+		var tagsJSON string
+		if err := rows.Scan(&p.ID, &p.ProjectID, &p.Name, &p.Slug, &p.Description, &tagsJSON, &p.ActiveVersion, &p.LatestVersion, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
+		if p.Tags == nil {
+			p.Tags = []string{}
+		}
+		res = append(res, p)
+	}
+	for i := range res {
+		s.hydratePrompt(ctx, &res[i])
+	}
+	return res, nil
+}
+
+func (s *Store) GetPrompt(ctx context.Context, id string) (*domain.PromptAsset, error) {
+	var p domain.PromptAsset
+	var tagsJSON string
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, description, tags_json, active_version, latest_version, created_at, updated_at
+FROM prompts WHERE id = ?`, id).Scan(
+		&p.ID, &p.ProjectID, &p.Name, &p.Slug, &p.Description, &tagsJSON, &p.ActiveVersion, &p.LatestVersion, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
+	if p.Tags == nil {
+		p.Tags = []string{}
+	}
+	s.hydratePrompt(ctx, &p)
+	return &p, nil
+}
+
+func (s *Store) GetPromptBySlug(ctx context.Context, projectID, slug string) (*domain.PromptAsset, error) {
+	var p domain.PromptAsset
+	var tagsJSON string
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, description, tags_json, active_version, latest_version, created_at, updated_at
+FROM prompts WHERE project_id = ? AND slug = ?`, projectID, slug).Scan(
+		&p.ID, &p.ProjectID, &p.Name, &p.Slug, &p.Description, &tagsJSON, &p.ActiveVersion, &p.LatestVersion, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
+	if p.Tags == nil {
+		p.Tags = []string{}
+	}
+	s.hydratePrompt(ctx, &p)
+	return &p, nil
+}
+
+// --- Hosted Skills ---
+
+func (s *Store) SaveSkill(ctx context.Context, sk *domain.SkillAsset) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO skills (
+	id, project_id, name, slug, version, description, category, tags_json,
+	skill_md, resources_json, required_tools_json, enabled, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sk.ID, sk.ProjectID, sk.Name, sk.Slug, sk.Version, sk.Description, sk.Category,
+		marshalJSON(sk.Tags, "[]"), sk.SkillMD, marshalJSON(sk.Resources, "{}"),
+		marshalJSON(sk.RequiredTools, "[]"), boolToInt(sk.Enabled), sk.CreatedAt, sk.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) DeleteSkill(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id)
+	return err
+}
+
+func scanSkill(scanner interface{ Scan(...any) error }) (domain.SkillAsset, error) {
+	var sk domain.SkillAsset
+	var tagsJSON, resJSON, toolsJSON string
+	var enabled int
+	err := scanner.Scan(
+		&sk.ID, &sk.ProjectID, &sk.Name, &sk.Slug, &sk.Version, &sk.Description, &sk.Category,
+		&tagsJSON, &sk.SkillMD, &resJSON, &toolsJSON, &enabled, &sk.CreatedAt, &sk.UpdatedAt,
+	)
+	if err != nil {
+		return sk, err
+	}
+	sk.Enabled = enabled == 1
+	_ = json.Unmarshal([]byte(tagsJSON), &sk.Tags)
+	_ = json.Unmarshal([]byte(resJSON), &sk.Resources)
+	_ = json.Unmarshal([]byte(toolsJSON), &sk.RequiredTools)
+	if sk.Tags == nil {
+		sk.Tags = []string{}
+	}
+	if sk.Resources == nil {
+		sk.Resources = map[string]string{}
+	}
+	if sk.RequiredTools == nil {
+		sk.RequiredTools = []string{}
+	}
+	return sk, nil
+}
+
+func (s *Store) ListSkills(ctx context.Context, projectID string) ([]domain.SkillAsset, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, slug, version, description, category, tags_json,
+	skill_md, resources_json, required_tools_json, enabled, created_at, updated_at
+FROM skills WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.SkillAsset
+	for rows.Next() {
+		sk, err := scanSkill(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, sk)
+	}
+	return res, nil
+}
+
+func (s *Store) GetSkill(ctx context.Context, id string) (*domain.SkillAsset, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, version, description, category, tags_json,
+	skill_md, resources_json, required_tools_json, enabled, created_at, updated_at
+FROM skills WHERE id = ?`, id)
+	sk, err := scanSkill(row)
+	if err != nil {
+		return nil, err
+	}
+	return &sk, nil
+}
+
+func (s *Store) GetSkillBySlug(ctx context.Context, projectID, slug string) (*domain.SkillAsset, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, version, description, category, tags_json,
+	skill_md, resources_json, required_tools_json, enabled, created_at, updated_at
+FROM skills WHERE project_id = ? AND slug = ?`, projectID, slug)
+	sk, err := scanSkill(row)
+	if err != nil {
+		return nil, err
+	}
+	return &sk, nil
+}
+
+// --- Hosted MCP Servers ---
+
+func (s *Store) SaveMCPServer(ctx context.Context, m *domain.MCPServer) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO mcp_servers (
+	id, project_id, name, slug, description, version, transport, endpoint_url,
+	command, args_json, headers_json, env_json, tools_json, enabled,
+	health_status, last_error, last_checked_at, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ProjectID, m.Name, m.Slug, m.Description, m.Version, m.Transport, m.EndpointURL,
+		m.Command, marshalJSON(m.Args, "[]"), marshalJSON(m.Headers, "{}"), marshalJSON(m.Env, "{}"),
+		marshalJSON(m.Tools, "[]"), boolToInt(m.Enabled), m.HealthStatus, m.LastError,
+		m.LastCheckedAt, m.CreatedAt, m.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) DeleteMCPServer(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE id = ?`, id)
+	return err
+}
+
+func scanMCPServer(scanner interface{ Scan(...any) error }) (domain.MCPServer, error) {
+	var m domain.MCPServer
+	var argsJSON, headersJSON, envJSON, toolsJSON string
+	var enabled int
+	var lastChecked sql.NullTime
+	err := scanner.Scan(
+		&m.ID, &m.ProjectID, &m.Name, &m.Slug, &m.Description, &m.Version, &m.Transport, &m.EndpointURL,
+		&m.Command, &argsJSON, &headersJSON, &envJSON, &toolsJSON, &enabled,
+		&m.HealthStatus, &m.LastError, &lastChecked, &m.CreatedAt, &m.UpdatedAt,
+	)
+	if err != nil {
+		return m, err
+	}
+	m.Enabled = enabled == 1
+	if lastChecked.Valid {
+		t := lastChecked.Time
+		m.LastCheckedAt = &t
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &m.Args)
+	_ = json.Unmarshal([]byte(headersJSON), &m.Headers)
+	_ = json.Unmarshal([]byte(envJSON), &m.Env)
+	_ = json.Unmarshal([]byte(toolsJSON), &m.Tools)
+	if m.Args == nil {
+		m.Args = []string{}
+	}
+	if m.Headers == nil {
+		m.Headers = map[string]string{}
+	}
+	if m.Env == nil {
+		m.Env = map[string]string{}
+	}
+	if m.Tools == nil {
+		m.Tools = []domain.MCPToolDef{}
+	}
+	return m, nil
+}
+
+func (s *Store) ListMCPServers(ctx context.Context, projectID string) ([]domain.MCPServer, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, project_id, name, slug, description, version, transport, endpoint_url,
+	command, args_json, headers_json, env_json, tools_json, enabled,
+	health_status, last_error, last_checked_at, created_at, updated_at
+FROM mcp_servers WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []domain.MCPServer
+	for rows.Next() {
+		m, err := scanMCPServer(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, m)
+	}
+	return res, nil
+}
+
+func (s *Store) GetMCPServer(ctx context.Context, id string) (*domain.MCPServer, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, description, version, transport, endpoint_url,
+	command, args_json, headers_json, env_json, tools_json, enabled,
+	health_status, last_error, last_checked_at, created_at, updated_at
+FROM mcp_servers WHERE id = ?`, id)
+	m, err := scanMCPServer(row)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (s *Store) GetMCPServerBySlug(ctx context.Context, projectID, slug string) (*domain.MCPServer, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT id, project_id, name, slug, description, version, transport, endpoint_url,
+	command, args_json, headers_json, env_json, tools_json, enabled,
+	health_status, last_error, last_checked_at, created_at, updated_at
+FROM mcp_servers WHERE project_id = ? AND slug = ?`, projectID, slug)
+	m, err := scanMCPServer(row)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }

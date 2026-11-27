@@ -57,7 +57,7 @@ const trendOption = computed(() => {
     legend: {
       top: 0,
       right: 6,
-      textStyle: { color: '#1D2B53', fontFamily: 'Silkscreen', fontSize: 11 },
+      textStyle: { color: '#162447', fontFamily: 'Inter, PingFang SC, sans-serif', fontWeight: 'bold', fontSize: 12 },
       icon: 'rect',
     },
     grid: { left: 42, right: 46, top: 38, bottom: 28 },
@@ -65,7 +65,7 @@ const trendOption = computed(() => {
       type: 'category',
       data: labels,
       axisLine: { lineStyle: { color: '#1D2B53', width: 2 } },
-      axisLabel: { color: '#1D2B53', fontFamily: 'Silkscreen', fontSize: 11 },
+      axisLabel: { color: '#162447', fontFamily: 'JetBrains Mono, monospace', fontWeight: 'bold', fontSize: 11 },
     },
     yAxis: [
       {
@@ -145,7 +145,7 @@ const radarOption = computed(() => {
         { name: 'Policy', max: 100 },
         { name: 'Efficiency', max: 100 },
       ],
-      axisName: { color: '#1D2B53', fontFamily: 'Silkscreen', fontSize: 10 },
+      axisName: { color: '#162447', fontFamily: 'Inter, PingFang SC, sans-serif', fontWeight: 'bold', fontSize: 11 },
       splitLine: { lineStyle: { color: '#94A3B8', type: 'dashed' } },
       axisLine: { lineStyle: { color: '#94A3B8' } },
       splitArea: { areaStyle: { color: ['#FFFFFF', '#EAF6FF'] } },

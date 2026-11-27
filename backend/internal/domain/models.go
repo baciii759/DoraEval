@@ -422,3 +422,84 @@ type TraceFilter struct {
 	Limit        int
 	Offset       int
 }
+
+// --- Agent Asset Hosting: System Prompts, Skills (SKILL.md), MCP Servers ---
+
+type PromptAsset struct {
+	ID            string          `json:"id"`
+	ProjectID     string          `json:"project_id"`
+	Name          string          `json:"name"`
+	Slug          string          `json:"slug"`
+	Description   string          `json:"description"`
+	Tags          []string        `json:"tags"`
+	ActiveVersion int             `json:"active_version"`
+	LatestVersion int             `json:"latest_version"`
+	ActiveContent string          `json:"active_content,omitempty"`
+	Variables     []string        `json:"variables,omitempty"`
+	Versions      []PromptVersion `json:"versions,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+type PromptVersion struct {
+	ID            string    `json:"id"`
+	PromptID      string    `json:"prompt_id"`
+	Version       int       `json:"version"`
+	Content       string    `json:"content"`
+	Variables     []string  `json:"variables"`
+	ModelHint     string    `json:"model_hint"`
+	CommitMessage string    `json:"commit_message"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type SkillAsset struct {
+	ID            string            `json:"id"`
+	ProjectID     string            `json:"project_id"`
+	Name          string            `json:"name"`
+	Slug          string            `json:"slug"`
+	Version       string            `json:"version"`
+	Description   string            `json:"description"`
+	Category      string            `json:"category"`
+	Tags          []string          `json:"tags"`
+	SkillMD       string            `json:"skill_md"`
+	Resources     map[string]string `json:"resources"` // e.g. {"scripts/run.py": "..."}
+	RequiredTools []string          `json:"required_tools"`
+	Enabled       bool              `json:"enabled"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+type MCPToolDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+type MCPServer struct {
+	ID            string            `json:"id"`
+	ProjectID     string            `json:"project_id"`
+	Name          string            `json:"name"`
+	Slug          string            `json:"slug"`
+	Description   string            `json:"description"`
+	Version       string            `json:"version"`
+	Transport     string            `json:"transport"` // streamable_http | sse | stdio
+	EndpointURL   string            `json:"endpoint_url"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args"`
+	Headers       map[string]string `json:"headers"`
+	Env           map[string]string `json:"env"`
+	Tools         []MCPToolDef      `json:"tools"`
+	Enabled       bool              `json:"enabled"`
+	HealthStatus  string            `json:"health_status"` // UNKNOWN | HEALTHY | UNREACHABLE
+	LastError     string            `json:"last_error,omitempty"`
+	LastCheckedAt *time.Time        `json:"last_checked_at,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+type AgentRuntimeBundle struct {
+	Prompt     *PromptAsset   `json:"prompt,omitempty"`
+	Skills     []SkillAsset   `json:"skills"`
+	MCPServers map[string]any `json:"mcpServers"`
+	GeneratedAt time.Time     `json:"generated_at"`
+}
