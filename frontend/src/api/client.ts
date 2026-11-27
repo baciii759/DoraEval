@@ -23,8 +23,10 @@ import type {
   TrendPoint,
 } from './types'
 
+const pathPrefix = window.location.pathname.startsWith('/agenteval') ? '/agenteval' : ''
+
 const http = axios.create({
-  baseURL: '/api/v1',
+  baseURL: `${pathPrefix}/api/v1`,
   timeout: 30000,
 })
 
@@ -43,7 +45,7 @@ export const api = {
   getTraceGraph: (id: string) => http.get<TraceGraph>(`/traces/${id}/graph`).then((r) => r.data),
   promoteTrace: (id: string, payload: { target: 'dataset' | 'annotation_queue'; dataset_id?: string; queue_id?: string; expected_output?: string }) =>
     http.post(`/traces/${id}/promote`, payload).then((r) => r.data),
-  sendDemoOTLP: (payload: any) => axios.post('/v1/traces', payload).then((r) => r.data),
+  sendDemoOTLP: (payload: any) => axios.post(`${pathPrefix}/v1/traces`, payload).then((r) => r.data),
 
   // Datasets
   listDatasets: () => http.get<{ items: Dataset[] }>('/datasets').then((r) => r.data.items),
@@ -84,7 +86,7 @@ export const api = {
   gateCheck: (id: string, rules?: GateRule[]) =>
     http.post<GateCheckResult>(`/experiments/${id}/gate-check`, { rules }).then((r) => r.data),
   streamExperiment: (id: string, onProgress: (evt: any) => void) => {
-    const es = new EventSource(`/api/v1/experiments/${id}/stream`)
+    const es = new EventSource(`${pathPrefix}/api/v1/experiments/${id}/stream`)
     es.addEventListener('progress', (e: MessageEvent) => {
       try {
         onProgress(JSON.parse(e.data))
