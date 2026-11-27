@@ -32,5 +32,6 @@ cd deploy
 docker compose up -d
 ```
 
-### 4. 标准 OTLP 上报测试
-参见 `sdk-examples/otel_python_example.py` 与 `sdk-examples/ingest_curl_example.sh`。
+### 4. 标准 OTLP 与完整 Agent 接入指南
+- 📖 **完整 Agent 接入指南（OTLP / Batch SDK / Python / Go / TS / Webhook / CI 门禁）**：[docs/AGENT_INTEGRATION_GUIDE.md](./docs/AGENT_INTEGRATION_GUIDE.md)
+- 快速测试脚本：`sdk-examples/otel_python_example.py` 与 `sdk-examples/ingest_curl_example.sh`。
