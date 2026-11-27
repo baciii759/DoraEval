@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "doraeval-sdk"
+version = "0.1.0"
+description = "Official zero-dependency Python SDK for DoraEval (Agent System Prompt/Skill/MCP hosting & OTLP/Batch Trace uploading)"
+readme = "../../docs/SDK_GUIDE.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["doraeval*"]

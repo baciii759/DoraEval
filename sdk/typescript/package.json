@@ -1,0 +1,8 @@
+{
+  "name": "@doraeval/sdk",
+  "version": "0.1.0",
+  "description": "Official zero-dependency TypeScript/Node.js SDK for DoraEval (Agent asset hosting & OTLP/Batch trace uploading)",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts"
+}

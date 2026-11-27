@@ -32,6 +32,7 @@ cd deploy
 docker compose up -d
 ```
 
-### 4. 标准 OTLP 与完整 Agent 接入指南
-- 📖 **完整 Agent 接入指南（OTLP / Batch SDK / Python / Go / TS / Webhook / CI 门禁）**：[docs/AGENT_INTEGRATION_GUIDE.md](./docs/AGENT_INTEGRATION_GUIDE.md)
+### 4. SDK 工具包与完整 Agent 接入指南
+- 🧰 **官方 SDK 专属接入指南（Python / Go / TypeScript：资源托管 + Trace 上传）**：[docs/SDK_GUIDE.md](./docs/SDK_GUIDE.md)（源码见 `sdk/python`、`sdk/go`、`sdk/typescript`）
+- 📖 **完整 Agent 平台接入指南（OTLP / Batch API / Webhook / CI 门禁 / 资产托管协议）**：[docs/AGENT_INTEGRATION_GUIDE.md](./docs/AGENT_INTEGRATION_GUIDE.md)
 - 快速测试脚本：`sdk-examples/otel_python_example.py` 与 `sdk-examples/ingest_curl_example.sh`。

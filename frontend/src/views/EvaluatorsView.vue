@@ -36,6 +36,7 @@ const newForm = ref({
   description: '',
   pass_threshold: 0.75,
   rubric: '请先输出 Chain-of-Thought 推理步骤，再给出 0~1 评分。若信息不足返回 UNKNOWN。',
+  webhook_url: '',
 })
 
 const filteredEvals = computed(() => {
@@ -87,7 +88,12 @@ async function createEvaluator() {
     type: newForm.value.type,
     description: newForm.value.description,
     pass_threshold: newForm.value.pass_threshold,
-    config: newForm.value.type === 'LLM_JUDGE' ? { rubric: newForm.value.rubric, cot: true } : { mode: 'in_order' },
+    config:
+      newForm.value.type === 'LLM_JUDGE'
+        ? { rubric: newForm.value.rubric, cot: true }
+        : newForm.value.type === 'WEBHOOK'
+          ? { webhook_url: newForm.value.webhook_url }
+          : { mode: 'in_order' },
   })
   showNewModal.value = false
   await loadEvaluators()
@@ -322,10 +328,12 @@ onMounted(loadEvaluators)
             <option value="LLM_JUDGE">LLM_JUDGE (模型裁判)</option>
             <option value="TRAJECTORY">TRAJECTORY (轨迹匹配)</option>
             <option value="DETERMINISTIC">DETERMINISTIC (确定性代码)</option>
+            <option value="WEBHOOK">WEBHOOK (外部自定义测评服务)</option>
           </select>
         </div>
         <textarea v-model="newForm.description" rows="2" placeholder="测评说明" class="pixel-textarea w-full"></textarea>
         <textarea v-if="newForm.type === 'LLM_JUDGE'" v-model="newForm.rubric" rows="3" placeholder="Judge Rubric Prompt" class="pixel-textarea w-full text-xs"></textarea>
+        <input v-if="newForm.type === 'WEBHOOK'" v-model="newForm.webhook_url" placeholder="Webhook Endpoint URL (如 https://eval.example.com/grade)" class="pixel-input w-full font-mono text-xs" />
         <div class="flex justify-end gap-2">
           <button @click="showNewModal = false" class="pixel-btn text-xs">取消</button>
           <button @click="createEvaluator" class="pixel-btn pixel-btn-blue text-xs">创建测评器</button>

@@ -1,20 +1,24 @@
 """
 DoraEval — OpenTelemetry GenAI (gen_ai.*) & OpenInference 上报示例
 直接向 DoraEval 的 OTLP/HTTP 端点 POST /v1/traces 发送多步 Agent Trace。
+支持通过环境变量 OTLP_ENDPOINT 指定目标地址。
 """
 import json
+import os
 import time
 import urllib.request
+import uuid
 
-OTLP_ENDPOINT = "http://localhost:8080/v1/traces"
-
-
-def now_ns() -> str:
-    return str(int(time.time() * 1e9))
+OTLP_ENDPOINT = os.getenv("OTLP_ENDPOINT", "http://localhost:8080/v1/traces")
 
 
 def send_sample_otlp_trace():
-    t0 = int(time.time() * 1e9)
+    t0 = time.time_ns()
+    trace_id = "tr_" + uuid.uuid4().hex[:12]
+    root_span_id = "sp_" + uuid.uuid4().hex[:10]
+    llm_span_id = "sp_" + uuid.uuid4().hex[:10]
+    tool_span_id = "sp_" + uuid.uuid4().hex[:10]
+
     payload = {
         "resourceSpans": [
             {
@@ -29,8 +33,8 @@ def send_sample_otlp_trace():
                         "scope": {"name": "opentelemetry.instrumentation.genai"},
                         "spans": [
                             {
-                                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-                                "spanId": "00f067aa0ba902b7",
+                                "traceId": trace_id,
+                                "spanId": root_span_id,
                                 "name": "invoke_agent TravelPlanner",
                                 "startTimeUnixNano": str(t0),
                                 "endTimeUnixNano": str(t0 + 2_200_000_000),
@@ -43,9 +47,9 @@ def send_sample_otlp_trace():
                                 ],
                             },
                             {
-                                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-                                "spanId": "11f067aa0ba902b8",
-                                "parentSpanId": "00f067aa0ba902b7",
+                                "traceId": trace_id,
+                                "spanId": llm_span_id,
+                                "parentSpanId": root_span_id,
                                 "name": "chat gpt-4o",
                                 "startTimeUnixNano": str(t0 + 100_000_000),
                                 "endTimeUnixNano": str(t0 + 850_000_000),
@@ -61,9 +65,9 @@ def send_sample_otlp_trace():
                                 ],
                             },
                             {
-                                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-                                "spanId": "22f067aa0ba902b9",
-                                "parentSpanId": "00f067aa0ba902b7",
+                                "traceId": trace_id,
+                                "spanId": tool_span_id,
+                                "parentSpanId": root_span_id,
                                 "name": "execute_tool search_flights",
                                 "startTimeUnixNano": str(t0 + 880_000_000),
                                 "endTimeUnixNano": str(t0 + 1_350_000_000),
@@ -71,8 +75,8 @@ def send_sample_otlp_trace():
                                 "attributes": [
                                     {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
                                     {"key": "gen_ai.tool.name", "value": {"stringValue": "search_flights"}},
-                                    {"key": "input.value", "value": {"stringValue": "{\"from\":\"PEK\",\"to\":\"SHA\",\"period\":\"morning\"}"}},
-                                    {"key": "output.value", "value": {"stringValue": "{\"flight\":\"CA1501\",\"depart\":\"07:30\",\"policy\":\"free_change_2h\"}"}},
+                                    {"key": "input.value", "value": {"stringValue": '{"from":"PEK","to":"SHA","period":"morning"}'}},
+                                    {"key": "output.value", "value": {"stringValue": '{"flight":"CA1501","depart":"07:30","policy":"free_change_2h"}'}},
                                 ],
                             },
                         ],
@@ -87,7 +91,8 @@ def send_sample_otlp_trace():
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        print("Trace ID:", trace_id)
         print("OTLP ingest response:", resp.status, resp.read().decode("utf-8"))
 
 
