@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { Dataset, Evaluator, JudgeSettings, Observation, Trace, TraceGraph } from '../api/types'
@@ -33,6 +33,15 @@ const evalRunning = ref(false)
 const humanMetricKey = ref('task_completion')
 const humanScoreVal = ref(0.9)
 const humanScoreNote = ref('')
+
+const selectedHumanEval = computed(() =>
+  evaluators.value.find((e) => e.metric_key === humanMetricKey.value) || null,
+)
+
+function metricLabel(key: string) {
+  const found = evaluators.value.find((e) => e.metric_key === key)
+  return found ? found.name : key
+}
 
 async function loadData() {
   const id = route.params.id as string
@@ -118,11 +127,12 @@ async function sendToAnnotationQueue() {
 
 async function submitQuickHumanScore() {
   if (!trace.value) return
+  const threshold = selectedHumanEval.value?.pass_threshold ?? 0.7
   await api.createScore({
     trace_id: trace.value.id,
     name: humanMetricKey.value,
     value_numeric: humanScoreVal.value,
-    passed: humanScoreVal.value >= 0.7,
+    passed: humanScoreVal.value >= threshold,
     reasoning: humanScoreNote.value || '人工快评打分',
     source: 'HUMAN',
     author: 'engineer',
@@ -321,8 +331,9 @@ async function submitQuickHumanScore() {
               class="p-2.5 rounded border-2 border-doraInk/30 bg-white"
             >
               <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-pixel text-[11px] text-doraInk">{{ sc.name }}</span>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-pixel text-xs text-doraInk">{{ metricLabel(sc.name) }}</span>
+                  <span class="font-mono text-[10px] text-doraMuted">{{ sc.name }}</span>
                   <span class="pixel-badge bg-[#EAF6FF] text-doraBlue">{{ sc.source }}</span>
                 </div>
                 <span
@@ -340,11 +351,23 @@ async function submitQuickHumanScore() {
 
           <!-- Quick Human Feedback -->
           <div class="mt-4 pt-3 border-t-2 border-doraInk/15 space-y-2">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="font-pixel text-xs text-doraInk">快捷人工复核打分 (参与 Judge 校准)</div>
-              <select v-model="humanMetricKey" class="pixel-select text-xs py-1 px-2">
-                <option v-for="ev in evaluators" :key="ev.id" :value="ev.metric_key">{{ ev.metric_key }}</option>
+              <select v-model="humanMetricKey" class="pixel-select text-xs py-1 px-2 max-w-[260px]">
+                <option v-for="ev in evaluators" :key="ev.id" :value="ev.metric_key">
+                  {{ ev.name }} ({{ ev.metric_key }})
+                </option>
               </select>
+            </div>
+            <div
+              v-if="selectedHumanEval"
+              class="p-2 bg-[#F8FAFC] border border-doraInk/20 rounded text-xs text-doraMuted leading-relaxed"
+            >
+              <span class="font-bold text-doraInk">{{ selectedHumanEval.name }}：</span>
+              {{ selectedHumanEval.description }}
+              <span class="font-mono text-doraBlue ml-1">
+                (≥ {{ (selectedHumanEval.pass_threshold * 100).toFixed(0) }}% 判为 PASS)
+              </span>
             </div>
             <div class="flex items-center gap-2">
               <input v-model.number="humanScoreVal" type="range" min="0" max="1" step="0.1" class="flex-1" />

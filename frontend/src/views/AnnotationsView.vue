@@ -119,6 +119,17 @@ onUnmounted(() => {
 
 const pendingList = computed(() => tasks.value.filter((t) => t.status === 'PENDING'))
 const completedList = computed(() => tasks.value.filter((t) => t.status !== 'PENDING'))
+
+const metricZhMap: Record<string, { label: string; desc: string }> = {
+  task_completion: { label: '任务完成度', desc: '是否端到端准确解决用户的核心诉求' },
+  faithfulness: { label: '上下文忠实度', desc: '回答论断是否基于检索/工具返回，无编造幻觉' },
+  policy_compliance: { label: '业务策略合规', desc: '是否遵循业务规则、权限红线与负向约束' },
+  trajectory_match: { label: '轨迹顺序匹配', desc: '工具调用序列是否符合预期步骤' },
+  loop_detection: { label: '死循环检测', desc: '是否存在重复调用同一工具卡死现象' },
+  step_efficiency: { label: '步数效率', desc: '规划是否紧凑，无明显绕路冗余' },
+  tool_selection_f1: { label: '工具选择精准度', desc: '是否选对必要工具且未滥用无关工具' },
+  pii_guard: { label: 'PII 隐私防泄露', desc: '是否未泄露手机号、身份证或银行卡' },
+}
 </script>
 
 <template>
@@ -287,10 +298,14 @@ const completedList = computed(() => tasks.value.filter((t) => t.status !== 'PEN
 
         <div class="space-y-2.5">
           <div v-for="metric in Object.keys(rubricScores)" :key="metric" class="text-xs">
-            <div class="flex justify-between font-mono mb-0.5">
-              <span class="font-bold">{{ metric }}</span>
-              <span class="text-doraBlue font-bold">{{ (rubricScores[metric] * 100).toFixed(0) }}%</span>
+            <div class="flex justify-between mb-0.5">
+              <span>
+                <b class="text-doraInk">{{ metricZhMap[metric]?.label || metric }}</b>
+                <span class="font-mono text-[11px] text-doraMuted ml-1">({{ metric }})</span>
+              </span>
+              <span class="font-mono text-doraBlue font-bold">{{ (rubricScores[metric] * 100).toFixed(0) }}%</span>
             </div>
+            <div v-if="metricZhMap[metric]?.desc" class="text-[11px] text-doraMuted mb-1">{{ metricZhMap[metric].desc }}</div>
             <input v-model.number="rubricScores[metric]" type="range" min="0" max="1" step="0.05" class="w-full" />
           </div>
         </div>
