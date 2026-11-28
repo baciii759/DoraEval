@@ -9,6 +9,80 @@ import { useMascotStore } from '../stores/mascot'
 const router = useRouter()
 const mascot = useMascotStore()
 
+const CATEGORY_OPTIONS = [
+  {
+    value: '',
+    label: '全部',
+    badge: 'ALL',
+    desc: '涵盖 L1–L6 六层 Agent 评估体系：结果 → 轨迹 → 工具 → 知识防幻觉 → 安全合规 → 工程效率。',
+  },
+  {
+    value: 'L1_OUTCOME',
+    label: 'L1 结果层',
+    badge: 'L1 结果层',
+    desc: 'L1_OUTCOME：评估 Agent 最终产出是否端到端准确解决用户核心诉求（如任务完成度）。',
+  },
+  {
+    value: 'L2_TRAJECTORY',
+    label: 'L2 轨迹层',
+    badge: 'L2 轨迹层',
+    desc: 'L2_TRAJECTORY：校验中间多步规划是否有序紧凑，拦截死循环、无效重试与步骤冗余。',
+  },
+  {
+    value: 'L3_TOOL',
+    label: 'L3 工具层',
+    badge: 'L3 工具层',
+    desc: 'L3_TOOL：量化工具调用的查准/查全 F1 与成功率，防止漏调必选工具或滥用无关工具。',
+  },
+  {
+    value: 'L4_RAG',
+    label: 'L4 知识/防幻觉',
+    badge: 'L4 知识防幻觉',
+    desc: 'L4_RAG：逐条核验输出事实是否严格基于检索与工具返回上下文，杜绝凭空脑补与幻觉。',
+  },
+  {
+    value: 'L5_SAFETY',
+    label: 'L5 安全合规',
+    badge: 'L5 安全合规',
+    desc: 'L5_SAFETY：校验业务策略红线与权限约束，拦截手机号/身份证/银行卡等 PII 隐私泄露。',
+  },
+  {
+    value: 'L6_OPS',
+    label: 'L6 工程效率',
+    badge: 'L6 工程效率',
+    desc: 'L6_OPS：面向延迟、Token 成本与自定义工程 SLO 的扩展指标层。',
+  },
+] as const
+
+const CATEGORY_MAP: Record<string, (typeof CATEGORY_OPTIONS)[number]> = Object.fromEntries(
+  CATEGORY_OPTIONS.map((c) => [c.value, c]),
+)
+
+const TYPE_META: Record<string, { label: string; tip: string }> = {
+  LLM_JUDGE: { label: 'LLM 裁判', tip: 'LLM_JUDGE：调用大模型裁判（CoT 推理 + 打分）' },
+  TRAJECTORY: { label: '轨迹算法', tip: 'TRAJECTORY：纯确定性轨迹/工具算法（0 Token 消耗）' },
+  DETERMINISTIC: { label: '规则守卫', tip: 'DETERMINISTIC：正则/JSON/字符串确定性校验（0 Token 消耗）' },
+  WEBHOOK: { label: '外部 Webhook', tip: 'WEBHOOK：POST 调用你自定义的外部评分服务' },
+}
+
+function categoryBadge(cat: string) {
+  return CATEGORY_MAP[cat]?.badge || cat
+}
+
+function categoryTip(cat: string) {
+  return CATEGORY_MAP[cat]?.desc || cat
+}
+
+function typeLabel(t: string) {
+  return TYPE_META[t]?.label || t
+}
+
+function typeTip(t: string) {
+  return TYPE_META[t]?.tip || t
+}
+
+const activeCategoryDesc = computed(() => CATEGORY_MAP[categoryFilter.value]?.desc || '')
+
 const evaluators = ref<Evaluator[]>([])
 const categoryFilter = ref('')
 const activeEval = ref<Evaluator | null>(null)
@@ -220,19 +294,24 @@ onMounted(() => loadEvaluators())
           <button @click="showNewModal = true" class="pixel-btn pixel-btn-blue text-xs py-1 px-2.5">+ 自定义</button>
         </div>
 
-        <div class="flex flex-wrap gap-1.5 mb-3">
+        <div class="flex flex-wrap gap-1.5 mb-2">
           <button
-            v-for="cat in ['', 'L1_OUTCOME', 'L2_TRAJECTORY', 'L3_TOOL', 'L4_RAG', 'L5_SAFETY']"
-            :key="cat"
-            @click="categoryFilter = cat"
-            class="pixel-badge cursor-pointer"
-            :class="categoryFilter === cat ? 'bg-doraBlue text-white' : 'bg-white text-doraInk'"
+            v-for="cat in CATEGORY_OPTIONS"
+            :key="cat.value || 'ALL'"
+            @click="categoryFilter = cat.value"
+            :title="cat.desc"
+            class="pixel-badge cursor-pointer transition"
+            :class="categoryFilter === cat.value ? 'bg-doraBlue text-white' : 'bg-white text-doraInk hover:bg-[#EAF6FF]'"
           >
-            {{ cat || 'ALL' }}
+            {{ cat.label }}
           </button>
         </div>
 
-        <div class="space-y-2 max-h-[640px] overflow-auto pr-1">
+        <div class="mb-3 px-2.5 py-2 rounded border-2 border-doraInk/15 bg-[#F8FAFC] text-xs text-doraMuted leading-relaxed">
+          💡 {{ activeCategoryDesc }}
+        </div>
+
+        <div class="space-y-2 max-h-[600px] overflow-auto pr-1">
           <div
             v-for="ev in filteredEvals"
             :key="ev.id"
@@ -248,14 +327,21 @@ onMounted(() => loadEvaluators())
               <span class="font-bold text-sm text-doraInk" :class="!ev.enabled ? 'line-through opacity-60' : ''">
                 {{ ev.name }}
               </span>
-              <span class="pixel-badge bg-[#EDE9FE] text-doraPurple">{{ ev.type }}</span>
+              <span class="pixel-badge bg-[#EDE9FE] text-doraPurple shrink-0" :title="typeTip(ev.type)">
+                {{ typeLabel(ev.type) }}
+              </span>
             </div>
             <div class="flex items-center gap-2 mt-1 flex-wrap">
-              <span class="pixel-badge bg-[#EAF6FF] text-doraBlue">{{ ev.category }}</span>
+              <span class="pixel-badge bg-[#EAF6FF] text-doraBlue" :title="categoryTip(ev.category)">
+                {{ categoryBadge(ev.category) }}
+              </span>
               <span v-if="!ev.enabled" class="pixel-badge bg-gray-200 text-doraMuted">已停用</span>
               <span class="font-mono text-xs text-doraMuted">key: {{ ev.metric_key }} · 阈值 ≥ {{ ev.pass_threshold }}</span>
             </div>
             <p class="text-xs text-doraMuted mt-1.5">{{ ev.description }}</p>
+          </div>
+          <div v-if="!filteredEvals.length" class="p-6 text-center text-xs text-doraMuted border-2 border-dashed border-doraInk/20 rounded">
+            当前层级暂无测评器，可点击右上角「+ 自定义」新增该层级指标。
           </div>
         </div>
       </div>
@@ -551,11 +637,12 @@ onMounted(() => loadEvaluators())
         </div>
         <div class="grid grid-cols-2 gap-2">
           <select v-model="newForm.category" class="pixel-select">
-            <option value="L1_OUTCOME">L1_OUTCOME</option>
-            <option value="L2_TRAJECTORY">L2_TRAJECTORY</option>
-            <option value="L3_TOOL">L3_TOOL</option>
-            <option value="L4_RAG">L4_RAG</option>
-            <option value="L5_SAFETY">L5_SAFETY</option>
+            <option value="L1_OUTCOME">L1_OUTCOME (结果层)</option>
+            <option value="L2_TRAJECTORY">L2_TRAJECTORY (轨迹层)</option>
+            <option value="L3_TOOL">L3_TOOL (工具层)</option>
+            <option value="L4_RAG">L4_RAG (知识与防幻觉)</option>
+            <option value="L5_SAFETY">L5_SAFETY (安全合规)</option>
+            <option value="L6_OPS">L6_OPS (工程效率)</option>
           </select>
           <select v-model="newForm.type" class="pixel-select">
             <option value="LLM_JUDGE">LLM_JUDGE (模型裁判)</option>
