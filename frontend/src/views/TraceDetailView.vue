@@ -68,7 +68,8 @@ async function loadData() {
   if (tr.has_loop) {
     mascot.setState('ALERT', `放大镜锁定死循环！${gr.loop_detail || '检测到重复工具调用'}，建议沉淀为回归样本！`)
   } else {
-    mascot.setState('INSPECTING', `正在深度剖析 ${tr.agent_version}，共 ${tr.span_count} 个 Span！`)
+    const shortVer = tr.agent_version && tr.agent_version.length > 20 ? tr.agent_version.slice(0, 18) + '…' : tr.agent_version
+    mascot.setState('INSPECTING', `正在深度剖析 ${shortVer}，共 ${tr.span_count} 个 Span！`)
   }
 }
 

@@ -40,7 +40,7 @@ function handleSearch() {
 <template>
   <div class="min-h-screen flex pixel-grid-bg">
     <!-- Left Doraemon Sky-Blue Pixel Sidebar -->
-    <aside class="w-64 shrink-0 bg-[#009EE3] border-r-4 border-doraInk flex flex-col justify-between p-3.5 text-white sticky top-0 h-screen">
+    <aside class="w-64 shrink-0 bg-[#009EE3] border-r-4 border-doraInk flex flex-col justify-between p-3.5 text-white sticky top-0 h-screen overflow-y-auto overflow-x-hidden">
       <div>
         <!-- Brand Header -->
         <div
@@ -83,23 +83,23 @@ function handleSearch() {
       </div>
 
       <!-- Bottom-Left 4D Assistant Mascot Dock -->
-      <div class="pixel-card p-2.5 text-doraInk mt-3">
-        <div class="flex items-center justify-between border-b-2 border-doraInk/15 pb-1 mb-1.5">
-          <span class="font-pixel text-[11px] font-bold flex items-center gap-1">
-            <span class="w-2 h-2 bg-doraGreen inline-block border border-doraInk"></span>
-            4D Assistant · 评评猫
+      <div class="pixel-card p-2.5 text-doraInk mt-3 overflow-hidden">
+        <div class="flex items-center justify-between border-b-2 border-doraInk/15 pb-1 mb-1.5 gap-1">
+          <span class="font-pixel text-[11px] font-bold flex items-center gap-1 min-w-0 truncate">
+            <span class="w-2 h-2 bg-doraGreen inline-block border border-doraInk shrink-0"></span>
+            <span class="truncate">4D Assistant · 评评猫</span>
           </span>
           <button
             @click="mascot.feedDorayaki()"
             title="投喂铜锣烧"
-            class="text-[10px] font-pixel px-1.5 py-0.5 bg-[#FEF3C7] border border-doraInk rounded-sm hover:bg-[#FDE68A] flex items-center gap-1"
+            class="text-[10px] font-pixel px-1.5 py-0.5 bg-[#FEF3C7] border border-doraInk rounded-sm hover:bg-[#FDE68A] flex items-center gap-1 shrink-0"
           >
             <PixelGadgetIcon name="dorayaki" :size="12" />
             {{ mascot.dorayakiCount }}
           </button>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 min-w-0">
           <div
             @click="mascot.feedDorayaki()"
             class="cursor-pointer shrink-0 bg-[#EAF6FF] border-2 border-doraInk rounded p-0.5 hover:scale-105 transition-transform"
@@ -107,9 +107,9 @@ function handleSearch() {
           >
             <EvalCatMascot :state="mascot.state" :size="68" />
           </div>
-          <div class="text-[11px] leading-snug bg-[#F8FAFC] border-2 border-doraInk/30 rounded p-1.5 flex-1 min-h-[64px] flex flex-col justify-between">
-            <p class="text-doraInk font-medium">{{ mascot.message }}</p>
-            <span class="font-pixel text-[9px] text-doraBlue uppercase mt-1">STATE: {{ mascot.state }}</span>
+          <div class="text-[11px] leading-snug bg-[#F8FAFC] border-2 border-doraInk/30 rounded p-1.5 flex-1 min-w-0 min-h-[68px] max-h-[86px] overflow-hidden flex flex-col justify-between">
+            <p class="text-doraInk font-medium break-all line-clamp-3" :title="mascot.message">{{ mascot.message }}</p>
+            <span class="font-pixel text-[9px] text-doraBlue uppercase mt-1 truncate">STATE: {{ mascot.state }}</span>
           </div>
         </div>
       </div>
