@@ -25,4 +25,26 @@ const router = createRouter({
   ],
 })
 
+// Auto-recover from stale lazy-loaded chunk hashes after a hot deployment
+router.onError((err, to) => {
+  const msg = String(err?.message || err || '')
+  const isChunkError =
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('Unable to preload CSS') ||
+    msg.includes('error loading dynamically imported module')
+  if (isChunkError) {
+    const reloadKey = 'doraeval_chunk_reload:' + to.fullPath
+    if (!sessionStorage.getItem(reloadKey)) {
+      sessionStorage.setItem(reloadKey, '1')
+      window.location.hash = '#' + to.fullPath
+      window.location.reload()
+    }
+  }
+})
+
+router.afterEach((to) => {
+  sessionStorage.removeItem('doraeval_chunk_reload:' + to.fullPath)
+})
+
 export default router

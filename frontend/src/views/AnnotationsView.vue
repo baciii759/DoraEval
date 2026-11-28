@@ -215,6 +215,26 @@ const metricZhMap: Record<string, { label: string; desc: string }> = {
         </div>
       </div>
 
+      <!-- Empty State when no queue or task selected -->
+      <div v-if="!activeTask" class="lg:col-span-9 pixel-card p-8 text-center space-y-3">
+        <div class="font-pixel text-base text-doraInk">
+          {{ queues.length === 0 ? '尚未创建人工标注队列' : '当前队列暂无待复核 Trace' }}
+        </div>
+        <p class="text-sm text-doraMuted max-w-md mx-auto">
+          {{
+            queues.length === 0
+              ? '先点击上方「+ 新建队列」，再从任意 Trace 详情页点击「推送至标注队列」即可在此集中复核与校准裁判。'
+              : '可前往「Trace 链路」挑选 Bad Case 点击右上角「推送至标注队列」，即可在此处开展多维 Rubric 审核。'
+          }}
+        </p>
+        <div class="flex justify-center gap-2 pt-1">
+          <button v-if="queues.length === 0" @click="showNewQueue = true" class="pixel-btn pixel-btn-gold">
+            + 新建标注队列
+          </button>
+          <button @click="router.push('/traces')" class="pixel-btn pixel-btn-blue">前往 Trace 链路挑选样本 →</button>
+        </div>
+      </div>
+
       <!-- Center: Trace Conversation & Tool Trajectory -->
       <div class="lg:col-span-5 pixel-card p-4 space-y-3" v-if="activeTask?.trace">
         <div class="flex items-center justify-between border-b-2 border-doraInk/15 pb-2">

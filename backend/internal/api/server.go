@@ -157,11 +157,26 @@ func (s *Server) Router() *gin.Engine {
 					c.JSON(http.StatusNotFound, gin.H{"error": "endpoint not found"})
 					return
 				}
-				fullPath := filepath.Join(s.staticDir, filepath.Clean(reqPath))
+				cleanPath := filepath.Clean(reqPath)
+				fullPath := filepath.Join(s.staticDir, cleanPath)
 				if st, err := os.Stat(fullPath); err == nil && !st.IsDir() {
+					if strings.HasPrefix(reqPath, "/assets/") {
+						c.Header("Cache-Control", "public, max-age=31536000, immutable")
+					} else if strings.HasSuffix(reqPath, ".html") || reqPath == "/" {
+						c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+					}
 					c.File(fullPath)
 					return
 				}
+				// Never fall back to index.html for missing JS/CSS/asset chunks so router.onError can auto-recover
+				if strings.HasPrefix(reqPath, "/assets/") ||
+					strings.HasSuffix(reqPath, ".js") ||
+					strings.HasSuffix(reqPath, ".css") ||
+					strings.HasSuffix(reqPath, ".map") {
+					c.Status(http.StatusNotFound)
+					return
+				}
+				c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 				c.File(filepath.Join(s.staticDir, "index.html"))
 			})
 		}
