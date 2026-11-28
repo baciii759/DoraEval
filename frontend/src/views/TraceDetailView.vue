@@ -324,11 +324,11 @@ async function submitQuickHumanScore() {
             </div>
           </div>
 
-          <div class="space-y-2.5 max-h-72 overflow-auto pr-1">
+          <div class="space-y-2.5 max-h-[460px] overflow-auto pr-1">
             <div
               v-for="sc in trace.scores || []"
               :key="sc.id"
-              class="p-2.5 rounded border-2 border-doraInk/30 bg-white"
+              class="p-3 rounded border-2 border-doraInk/30 bg-white"
             >
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -343,7 +343,7 @@ async function submitQuickHumanScore() {
                   {{ (sc.value_numeric * 100).toFixed(0) }}% · {{ sc.passed ? 'PASS' : 'FAIL' }}
                 </span>
               </div>
-              <p v-if="sc.reasoning" class="text-[11px] text-doraMuted mt-1.5 leading-relaxed">
+              <p v-if="sc.reasoning" class="text-xs text-doraMuted mt-1.5 leading-relaxed whitespace-pre-wrap">
                 {{ sc.reasoning }}
               </p>
             </div>

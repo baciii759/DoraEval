@@ -21,6 +21,7 @@ import type {
   ParetoPoint,
   PromptAsset,
   Score,
+  ScoreLogItem,
   SkillAsset,
   Trace,
   TraceGraph,
@@ -109,6 +110,10 @@ export const api = {
   },
 
   // Scores & Annotations
+  listScores: (params?: Record<string, any>) =>
+    http
+      .get<{ items: ScoreLogItem[]; total: number; pass_count: number; fail_count: number; human_count: number }>('/scores', { params })
+      .then((r) => r.data),
   createScore: (payload: Partial<Score>) => http.post<Score>('/scores', payload).then((r) => r.data),
   listAnnotationQueues: () => http.get<{ items: AnnotationQueue[] }>('/annotation-queues').then((r) => r.data.items),
   createAnnotationQueue: (payload: Partial<AnnotationQueue>) =>

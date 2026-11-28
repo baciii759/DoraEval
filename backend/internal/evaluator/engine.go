@@ -415,29 +415,83 @@ func (e *Engine) evalLLMJudge(ctx context.Context, ev *domain.Evaluator, in Eval
 	}
 }
 
+func buildExecutionContext(obs []domain.Observation, maxChars int) string {
+	var parts []string
+	total := 0
+	for _, o := range obs {
+		if o.Type != "RETRIEVER" && o.Type != "TOOL" && o.Type != "GUARDRAIL" {
+			continue
+		}
+		inStr := truncateRunes(strings.TrimSpace(o.Input), 600)
+		outStr := truncateRunes(strings.TrimSpace(o.Output), 1800)
+		if inStr == "" && outStr == "" {
+			continue
+		}
+		entry := fmt.Sprintf("[%s: %s | status=%s]\n  input: %s\n  output: %s", o.Type, o.Name, o.Status, inStr, outStr)
+		if total+len(entry) > maxChars && len(parts) > 0 {
+			parts = append(parts, "...(其余工具/检索上下文已截断)")
+			break
+		}
+		parts = append(parts, entry)
+		total += len(entry)
+	}
+	if len(parts) == 0 {
+		return "(无检索或工具返回上下文)"
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "...(truncated)"
+}
+
 func (e *Engine) callOpenAIJudge(ctx context.Context, ev *domain.Evaluator, in EvalInput, cfg *domain.JudgeSettings, sc *domain.Score) error {
 	rubric := cfgString(ev.Config, "rubric", ev.Description)
 	tools := extractToolSequence(in.Observations)
-	prompt := fmt.Sprintf(`You are a strict, calibrated AI Agent Evaluation Judge.
-Dimension: %s (%s)
-Rubric: %s
-Rules:
-1. Think step-by-step first (Chain-of-Thought) before giving a score.
-2. If context is insufficient, set verdict to "UNKNOWN".
-3. Output strictly valid JSON: {"reasoning": string, "score": number (0.0 to 1.0), "verdict": "PASS"|"FAIL"|"UNKNOWN"}.
+	execCtx := buildExecutionContext(in.Observations, 8000)
 
-[User Input]: %s
-[Expected Output]: %s
-[Expected Trajectory]: %v
-[Actual Tool Calls]: %v
-[Actual Output]: %s`,
-		ev.Name, ev.MetricKey, rubric, in.Input, in.ExpectedOutput, in.ExpectedTrajectory, tools, in.ActualOutput)
+	expOutNote := in.ExpectedOutput
+	if strings.TrimSpace(expOutNote) == "" {
+		expOutNote = "(未提供参考标准答案，请直接依据用户输入、检索/工具上下文与评分细则独立客观评判，不要因为缺少标准答案而扣分)"
+	}
+	expTrajNote := fmt.Sprintf("%v", in.ExpectedTrajectory)
+	if len(in.ExpectedTrajectory) == 0 {
+		expTrajNote = "(未限定预期工具轨迹)"
+	}
+
+	prompt := fmt.Sprintf(`你是一名严谨、经过校准的 AI Agent 自动化评测裁判（LLM-as-a-Judge）。
+评测维度: %s (%s)
+评分细则 (Rubric): %s
+
+裁判规则:
+1. 先进行逐步分析（Chain-of-Thought），再给出 0.0~1.0 的精确分值；请使用清晰、通俗的**中文**撰写 reasoning。
+2. 评测忠实度/幻觉时，请严格对照下方的「检索与工具返回上下文」逐条核验事实声明；若上下文确实缺失无法核验，将 verdict 设为 "UNKNOWN"。
+3. 严格仅输出合法 JSON 对象，字段为: {"reasoning": "中文逐步推理依据", "score": 0.0到1.0的数字, "verdict": "PASS"|"FAIL"|"UNKNOWN"}。
+
+[用户输入]:
+%s
+
+[检索与工具返回上下文 (Retrieved & Tool Context)]:
+%s
+
+[实际调用的工具列表]: %v
+[期望工具轨迹]: %s
+[参考标准答案]: %s
+
+[Agent 实际输出]:
+%s`,
+		ev.Name, ev.MetricKey, rubric,
+		in.Input, execCtx, tools, expTrajNote, expOutNote, in.ActualOutput)
 
 	reqBody := map[string]any{
 		"model":       cfg.Model,
 		"temperature": 0.0,
 		"messages": []map[string]string{
-			{"role": "system", "content": "You are a strict evaluation judge. Return strictly valid JSON only with fields: reasoning, score, verdict."},
+			{"role": "system", "content": "你是一个严谨的 AI Agent 评测裁判，必须仅返回合法 JSON 对象，reasoning 字段使用中文。"},
 			{"role": "user", "content": prompt},
 		},
 		"response_format": map[string]string{"type": "json_object"},

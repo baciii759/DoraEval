@@ -17,6 +17,13 @@ export interface Score {
   created_at: string
 }
 
+export interface ScoreLogItem extends Score {
+  trace_name?: string
+  trace_input?: string
+  trace_output?: string
+  agent_version?: string
+}
+
 export interface Observation {
   id: string
   trace_id: string

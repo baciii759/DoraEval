@@ -15,7 +15,8 @@ const showAnywhereDoor = ref(false)
 const navItems = [
   { path: '/dashboard', label: 'Dashboard', zh: '总览看板', icon: 'home' as const },
   { path: '/traces', label: 'Traces', zh: 'Trace 链路', icon: 'trace' as const },
-  { path: '/registry', label: '4D Pocket', zh: 'Prompt/Skill/MCP', icon: 'star' as const },
+  { path: '/eval-logs', label: 'Eval Logs', zh: '评测记录', icon: 'star' as const },
+  { path: '/registry', label: '4D Pocket', zh: 'Prompt/Skill/MCP', icon: 'bell' as const },
   { path: '/datasets', label: 'Datasets', zh: '测评数据集', icon: 'bread' as const },
   { path: '/evaluators', label: 'Evaluators', zh: '测评器中心', icon: 'magnifier' as const },
   { path: '/experiments', label: 'Experiments', zh: '实验与对比', icon: 'flask' as const },

@@ -96,6 +96,7 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/experiments/:id/gate-check", s.handleGateCheck)
 
 		// Scores
+		api.GET("/scores", s.handleListScores)
 		api.POST("/scores", s.handleCreateScore)
 		api.GET("/scores/human-export", s.handleExportHumanScores)
 
@@ -1015,6 +1016,92 @@ func (s *Server) handleGateCheck(c *gin.Context) {
 }
 
 // --- Scores & Annotations ---
+
+func (s *Server) handleListScores(c *gin.Context) {
+	all, err := s.repo.ListAllScores(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	metricFilter := strings.TrimSpace(c.Query("metric"))
+	sourceFilter := strings.TrimSpace(c.Query("source"))
+	passedFilter := strings.TrimSpace(c.Query("passed"))
+	searchFilter := strings.ToLower(strings.TrimSpace(c.Query("search")))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "150"))
+	if limit <= 0 || limit > 500 {
+		limit = 150
+	}
+
+	traceCache := map[string]*domain.Trace{}
+	type scoreLogItem struct {
+		domain.Score
+		TraceName    string `json:"trace_name"`
+		TraceInput   string `json:"trace_input"`
+		TraceOutput  string `json:"trace_output"`
+		AgentVersion string `json:"agent_version"`
+	}
+	items := []scoreLogItem{}
+	passCount := 0
+	failCount := 0
+	humanCount := 0
+
+	for _, sc := range all {
+		if metricFilter != "" && sc.Name != metricFilter {
+			continue
+		}
+		if sourceFilter != "" && sc.Source != sourceFilter {
+			continue
+		}
+		if passedFilter == "true" && !sc.Passed {
+			continue
+		}
+		if passedFilter == "false" && sc.Passed {
+			continue
+		}
+
+		tr, ok := traceCache[sc.TraceID]
+		if !ok && sc.TraceID != "" {
+			if fetched, err := s.repo.GetTrace(c.Request.Context(), sc.TraceID); err == nil {
+				tr = fetched
+			}
+			traceCache[sc.TraceID] = tr
+		}
+
+		item := scoreLogItem{Score: sc}
+		if tr != nil {
+			item.TraceName = tr.Name
+			item.TraceInput = tr.Input
+			item.TraceOutput = tr.Output
+			item.AgentVersion = tr.AgentVersion
+		}
+		if searchFilter != "" {
+			haystack := strings.ToLower(sc.TraceID + " " + sc.Name + " " + sc.Reasoning + " " + item.TraceName + " " + item.TraceInput + " " + item.AgentVersion)
+			if !strings.Contains(haystack, searchFilter) {
+				continue
+			}
+		}
+
+		if sc.Passed {
+			passCount++
+		} else {
+			failCount++
+		}
+		if sc.Source == "HUMAN" {
+			humanCount++
+		}
+		if len(items) < limit {
+			items = append(items, item)
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"items":       items,
+		"total":       passCount + failCount,
+		"pass_count":  passCount,
+		"fail_count":  failCount,
+		"human_count": humanCount,
+	})
+}
 
 func (s *Server) handleCreateScore(c *gin.Context) {
 	var sc domain.Score

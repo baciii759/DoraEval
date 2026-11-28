@@ -12,6 +12,7 @@ const router = createRouter({
         { path: 'dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue') },
         { path: 'traces', name: 'traces', component: () => import('../views/TracesView.vue') },
         { path: 'traces/:id', name: 'trace-detail', component: () => import('../views/TraceDetailView.vue') },
+        { path: 'eval-logs', name: 'eval-logs', component: () => import('../views/EvalLogsView.vue') },
         { path: 'datasets', name: 'datasets', component: () => import('../views/DatasetsView.vue') },
         { path: 'evaluators', name: 'evaluators', component: () => import('../views/EvaluatorsView.vue') },
         { path: 'experiments', name: 'experiments', component: () => import('../views/ExperimentsView.vue') },
