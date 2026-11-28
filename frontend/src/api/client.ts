@@ -53,6 +53,9 @@ export const api = {
   getTraceGraph: (id: string) => http.get<TraceGraph>(`/traces/${id}/graph`).then((r) => r.data),
   promoteTrace: (id: string, payload: { target: 'dataset' | 'annotation_queue'; dataset_id?: string; queue_id?: string; expected_output?: string }) =>
     http.post(`/traces/${id}/promote`, payload).then((r) => r.data),
+  evaluateTrace: (id: string, payload?: { evaluator_ids?: string[]; expected_output?: string; expected_trajectory?: string[] }) =>
+    http.post<{ trace_id: string; evaluated_count: number; judge_configured: boolean; scores: Score[] }>(`/traces/${id}/evaluate`, payload || {}).then((r) => r.data),
+  humanExportUrl: () => `${pathPrefix}/api/v1/scores/human-export`,
   sendDemoOTLP: (payload: any) => axios.post(`${pathPrefix}/v1/traces`, payload).then((r) => r.data),
 
   // Datasets

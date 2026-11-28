@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
-import type { Dataset, Observation, Trace, TraceGraph } from '../api/types'
+import type { Dataset, Evaluator, JudgeSettings, Observation, Trace, TraceGraph } from '../api/types'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
 import TraceDagGraph from '../components/TraceDagGraph.vue'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
@@ -15,6 +15,8 @@ const mascot = useMascotStore()
 const trace = ref<Trace | null>(null)
 const graph = ref<TraceGraph | null>(null)
 const datasets = ref<Dataset[]>([])
+const evaluators = ref<Evaluator[]>([])
+const judgeSettings = ref<JudgeSettings | null>(null)
 const selectedObs = ref<Observation | null>(null)
 const viewMode = ref<'waterfall' | 'dag' | 'split'>('split')
 const showPromoteModal = ref(false)
@@ -22,20 +24,33 @@ const promoteDatasetId = ref('')
 const promoteExpected = ref('')
 const toastMsg = ref('')
 
+// On-demand Auto Evaluation
+const showEvalPanel = ref(false)
+const selectedEvalIds = ref<string[]>([])
+const evalRunning = ref(false)
+
 // Quick human score form
+const humanMetricKey = ref('task_completion')
 const humanScoreVal = ref(0.9)
 const humanScoreNote = ref('')
 
 async function loadData() {
   const id = route.params.id as string
-  const [tr, gr, dss] = await Promise.all([
+  const [tr, gr, dss, evs, jst] = await Promise.all([
     api.getTrace(id),
     api.getTraceGraph(id),
     api.listDatasets(),
+    api.listEvaluators(),
+    api.getJudgeSettings(),
   ])
   trace.value = tr
   graph.value = gr
   datasets.value = dss
+  evaluators.value = evs
+  judgeSettings.value = jst
+  if (!selectedEvalIds.value.length) {
+    selectedEvalIds.value = evs.filter((e) => e.enabled).map((e) => e.id)
+  }
   if (dss.length) promoteDatasetId.value = dss[0].id
   promoteExpected.value = tr.output
   if (tr.observations?.length) {
@@ -45,6 +60,28 @@ async function loadData() {
     mascot.setState('ALERT', `放大镜锁定死循环！${gr.loop_detail || '检测到重复工具调用'}，建议沉淀为回归样本！`)
   } else {
     mascot.setState('INSPECTING', `正在深度剖析 ${tr.agent_version}，共 ${tr.span_count} 个 Span！`)
+  }
+}
+
+async function runAutoEvalNow() {
+  if (!trace.value || !selectedEvalIds.value.length) return
+  evalRunning.value = true
+  mascot.setState('JUDGING', `正在对当前 Trace 运行 ${selectedEvalIds.value.length} 个自动评测器...`)
+  try {
+    const res = await api.evaluateTrace(trace.value.id, { evaluator_ids: selectedEvalIds.value })
+    showEvalPanel.value = false
+    await loadData()
+    const unconf = res.scores.some((s) => s.value_string === 'UNCONFIGURED')
+    if (unconf) {
+      toastMsg.value = `已完成 ${res.evaluated_count} 项评测（LLM_JUDGE 类需前往「Targets & LLM」配置 API Key 才会输出大模型评分）。`
+      mascot.setState('ALERT', '确定性评测已完成！LLM 裁判需先在「Targets & LLM」配置 API Key。', 4500)
+    } else {
+      toastMsg.value = `已完成 ${res.evaluated_count} 项自动评测！可前往「测评器中心 → 人机校准」对比 Kappa。`
+      mascot.setState('SUCCESS', `自动裁判打分完成（共 ${res.evaluated_count} 项）！`, 4000)
+    }
+    setTimeout(() => (toastMsg.value = ''), 5000)
+  } finally {
+    evalRunning.value = false
   }
 }
 
@@ -83,7 +120,7 @@ async function submitQuickHumanScore() {
   if (!trace.value) return
   await api.createScore({
     trace_id: trace.value.id,
-    name: 'task_completion',
+    name: humanMetricKey.value,
     value_numeric: humanScoreVal.value,
     passed: humanScoreVal.value >= 0.7,
     reasoning: humanScoreNote.value || '人工快评打分',
@@ -240,10 +277,42 @@ async function submitQuickHumanScore() {
 
         <!-- Attached Scores & Judge CoT Reasoning -->
         <div class="pixel-card p-4">
-          <h3 class="font-pixel text-xs text-doraInk mb-3 flex items-center gap-1.5">
-            <PixelGadgetIcon name="star" :size="16" />
-            评测得分与裁判 CoT 依据 ({{ trace.scores?.length || 0 }})
-          </h3>
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <h3 class="font-pixel text-xs text-doraInk flex items-center gap-1.5">
+              <PixelGadgetIcon name="star" :size="16" />
+              评测得分与裁判 CoT 依据 ({{ trace.scores?.length || 0 }})
+            </h3>
+            <button @click="showEvalPanel = !showEvalPanel" class="pixel-btn pixel-btn-blue text-xs py-1 px-2.5">
+              ⚡ 立即运行自动评测
+            </button>
+          </div>
+
+          <!-- Inline On-Demand Auto Evaluator Runner -->
+          <div v-if="showEvalPanel" class="mb-3 p-3 bg-[#EAF6FF] border-2 border-doraInk rounded space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-xs text-doraInk">选择要对本条 Trace 运行的自动评测器：</span>
+              <button
+                v-if="judgeSettings && !judgeSettings.has_api_key"
+                @click="router.push('/targets')"
+                class="text-xs font-bold text-doraRed underline"
+              >
+                未配置 Judge Key → 去配置
+              </button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-auto p-2 bg-white border border-doraInk/25 rounded">
+              <label v-for="ev in evaluators" :key="ev.id" class="flex items-center gap-1.5 text-xs cursor-pointer">
+                <input type="checkbox" :value="ev.id" v-model="selectedEvalIds" class="accent-[#009EE3]" />
+                <span class="truncate">{{ ev.name }}</span>
+                <span class="pixel-badge bg-[#F1F5F9] text-[10px]">{{ ev.type }}</span>
+              </label>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button @click="showEvalPanel = false" class="pixel-btn text-xs py-1">取消</button>
+              <button @click="runAutoEvalNow" :disabled="evalRunning || !selectedEvalIds.length" class="pixel-btn pixel-btn-gold text-xs py-1">
+                {{ evalRunning ? '裁判打分中...' : `开始评测 (${selectedEvalIds.length} 项)` }}
+              </button>
+            </div>
+          </div>
 
           <div class="space-y-2.5 max-h-72 overflow-auto pr-1">
             <div
@@ -271,7 +340,12 @@ async function submitQuickHumanScore() {
 
           <!-- Quick Human Feedback -->
           <div class="mt-4 pt-3 border-t-2 border-doraInk/15 space-y-2">
-            <div class="font-pixel text-[11px] text-doraInk">快捷人工复核打分 (参与 Judge 校准)</div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-pixel text-xs text-doraInk">快捷人工复核打分 (参与 Judge 校准)</div>
+              <select v-model="humanMetricKey" class="pixel-select text-xs py-1 px-2">
+                <option v-for="ev in evaluators" :key="ev.id" :value="ev.metric_key">{{ ev.metric_key }}</option>
+              </select>
+            </div>
             <div class="flex items-center gap-2">
               <input v-model.number="humanScoreVal" type="range" min="0" max="1" step="0.1" class="flex-1" />
               <span class="font-pixel text-xs w-12 text-right">{{ (humanScoreVal * 100).toFixed(0) }}%</span>

@@ -144,6 +144,9 @@ const completedList = computed(() => tasks.value.filter((t) => t.status !== 'PEN
           {{ q.name }} ({{ q.pending_count }} 待审 / {{ q.completed_count }} 完成)
         </button>
         <button @click="showNewQueue = true" class="pixel-btn pixel-btn-gold text-xs">+ 新建队列</button>
+        <a :href="api.humanExportUrl()" download="doraeval-human-annotations.jsonl" class="pixel-btn text-xs">
+          导出人工标注 JSONL
+        </a>
       </div>
     </div>
 

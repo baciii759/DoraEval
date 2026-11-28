@@ -58,6 +58,7 @@ func (s *Server) Router() *gin.Engine {
 		api.GET("/traces/:id", s.handleGetTrace)
 		api.GET("/traces/:id/graph", s.handleGetTraceGraph)
 		api.POST("/traces/:id/promote", s.handlePromoteTrace)
+		api.POST("/traces/:id/evaluate", s.handleEvaluateTrace)
 
 		// Datasets
 		api.GET("/datasets", s.handleListDatasets)
@@ -96,6 +97,7 @@ func (s *Server) Router() *gin.Engine {
 
 		// Scores
 		api.POST("/scores", s.handleCreateScore)
+		api.GET("/scores/human-export", s.handleExportHumanScores)
 
 		// Annotation Queues & Tasks
 		api.GET("/annotation-queues", s.handleListAnnotationQueues)
@@ -424,6 +426,98 @@ func (s *Server) handlePromoteTrace(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"promoted_to": "dataset", "item": item})
+}
+
+func (s *Server) handleEvaluateTrace(c *gin.Context) {
+	tr, err := s.repo.GetTrace(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
+		return
+	}
+	var req struct {
+		EvaluatorIDs       []string `json:"evaluator_ids"`
+		ExpectedOutput     string   `json:"expected_output"`
+		ExpectedTrajectory []string `json:"expected_trajectory"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	var evaluators []*domain.Evaluator
+	if len(req.EvaluatorIDs) > 0 {
+		for _, eid := range req.EvaluatorIDs {
+			if ev, err := s.repo.GetEvaluator(c.Request.Context(), eid); err == nil {
+				evaluators = append(evaluators, ev)
+			}
+		}
+	} else {
+		allEvs, _ := s.repo.ListEvaluators(c.Request.Context(), tr.ProjectID)
+		for i := range allEvs {
+			if allEvs[i].Enabled {
+				evaluators = append(evaluators, &allEvs[i])
+			}
+		}
+	}
+
+	judgeCfg, _ := s.repo.GetJudgeSettings(c.Request.Context())
+	created := []domain.Score{}
+	for _, ev := range evaluators {
+		sc := s.engine.Evaluate(c.Request.Context(), ev, evaluator.EvalInput{
+			ProjectID:          tr.ProjectID,
+			Trace:              tr,
+			Observations:       tr.Observations,
+			Input:              tr.Input,
+			ActualOutput:       tr.Output,
+			ExpectedOutput:     req.ExpectedOutput,
+			ExpectedTrajectory: req.ExpectedTrajectory,
+		}, judgeCfg)
+		_ = s.repo.SaveScore(c.Request.Context(), &sc)
+		created = append(created, sc)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"trace_id":         tr.ID,
+		"evaluated_count":  len(created),
+		"judge_configured": judgeCfg != nil && judgeCfg.APIKey != "",
+		"scores":           created,
+	})
+}
+
+func (s *Server) handleExportHumanScores(c *gin.Context) {
+	scores, err := s.repo.ListAllScores(c.Request.Context(), s.projectID(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	var lines []string
+	for _, sc := range scores {
+		if sc.Source != "HUMAN" {
+			continue
+		}
+		row := map[string]any{
+			"trace_id":   sc.TraceID,
+			"metric":     sc.Name,
+			"score":      sc.ValueNumeric,
+			"passed":     sc.Passed,
+			"reasoning":  sc.Reasoning,
+			"author":     sc.Author,
+			"created_at": sc.CreatedAt,
+		}
+		if tr, err := s.repo.GetTrace(c.Request.Context(), sc.TraceID); err == nil {
+			row["input"] = tr.Input
+			row["output"] = tr.Output
+			row["agent_version"] = tr.AgentVersion
+			var tools []string
+			for _, o := range tr.Observations {
+				if o.Type == "TOOL" {
+					tools = append(tools, o.Name)
+				}
+			}
+			row["tool_calls"] = tools
+		}
+		b, _ := json.Marshal(row)
+		lines = append(lines, string(b))
+	}
+	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
+	c.Header("Content-Disposition", "attachment; filename=doraeval-human-annotations.jsonl")
+	c.String(http.StatusOK, strings.Join(lines, "\n"))
 }
 
 // --- Datasets ---

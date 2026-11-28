@@ -437,28 +437,25 @@ Rules:
 		"model":       cfg.Model,
 		"temperature": 0.0,
 		"messages": []map[string]string{
-			{"role": "system", "content": "You output JSON only."},
+			{"role": "system", "content": "You are a strict evaluation judge. Return strictly valid JSON only with fields: reasoning, score, verdict."},
 			{"role": "user", "content": prompt},
 		},
 		"response_format": map[string]string{"type": "json_object"},
 	}
-	b, _ := json.Marshal(reqBody)
-	url := strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	raw, statusCode, err := e.postJudgeCompletion(ctx, cfg, reqBody)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-
-	resp, err := e.httpClient.Do(req)
-	if err != nil {
-		return err
+	if statusCode == http.StatusBadRequest {
+		// Retry once without response_format for gateways/models that do not support json_object mode
+		delete(reqBody, "response_format")
+		raw, statusCode, err = e.postJudgeCompletion(ctx, cfg, reqBody)
+		if err != nil {
+			return err
+		}
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+	if statusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", statusCode, string(raw))
 	}
 	var parsed struct {
 		Choices []struct {
@@ -470,19 +467,57 @@ Rules:
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Choices) == 0 {
 		return fmt.Errorf("invalid judge completion response")
 	}
+	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	content = stripCodeFence(content)
 	var judgeOut struct {
 		Reasoning string  `json:"reasoning"`
 		Score     float64 `json:"score"`
 		Verdict   string  `json:"verdict"`
 	}
-	if err := json.Unmarshal([]byte(parsed.Choices[0].Message.Content), &judgeOut); err != nil {
-		return fmt.Errorf("invalid judge JSON output: %w", err)
+	if err := json.Unmarshal([]byte(content), &judgeOut); err != nil {
+		return fmt.Errorf("invalid judge JSON output: %w (raw: %s)", err, content)
 	}
 	sc.ValueNumeric = math.Max(0, math.Min(1, judgeOut.Score))
 	sc.ValueString = judgeOut.Verdict
 	sc.Passed = sc.ValueNumeric >= ev.PassThreshold && judgeOut.Verdict != "FAIL"
 	sc.Reasoning = fmt.Sprintf("[LLM-Judge %s] %s", cfg.Model, judgeOut.Reasoning)
 	return nil
+}
+
+func (e *Engine) postJudgeCompletion(ctx context.Context, cfg *domain.JudgeSettings, reqBody map[string]any) ([]byte, int, error) {
+	b, _ := json.Marshal(reqBody)
+	url := strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return raw, resp.StatusCode, nil
+}
+
+func stripCodeFence(s string) string {
+	if strings.HasPrefix(s, "```") {
+		if idx := strings.Index(s, "\n"); idx >= 0 {
+			s = s[idx+1:]
+		}
+		if end := strings.LastIndex(s, "```"); end >= 0 {
+			s = s[:end]
+		}
+	}
+	s = strings.TrimSpace(s)
+	if start := strings.Index(s, "{"); start >= 0 {
+		if end := strings.LastIndex(s, "}"); end > start {
+			return s[start : end+1]
+		}
+	}
+	return s
 }
 
 // --- 4. Webhook Evaluator ---
