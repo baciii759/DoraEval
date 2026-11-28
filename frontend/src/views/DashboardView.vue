@@ -14,10 +14,17 @@ const overview = ref<OverviewMetrics | null>(null)
 const trends = ref<TrendPoint[]>([])
 const pareto = ref<ParetoPoint[]>([])
 const failureModes = ref<FailureModeStat[]>([])
-const loading = ref(true)
+const loading = ref(false)
+const lastRefreshed = ref('')
 
-async function loadAll() {
+async function loadAll(manual = false) {
+  if (loading.value) return
   loading.value = true
+  const t0 = Date.now()
+  if (manual) {
+    mascot.playClick()
+    mascot.setState('FLYING', '竹蜻蜓起飞，正在刷新总览看板指标...')
+  }
   try {
     const [ov, tr, pa, fm] = await Promise.all([
       api.getOverview(),
@@ -25,10 +32,15 @@ async function loadAll() {
       api.getPareto(),
       api.getFailureModes(),
     ])
+    const elapsed = Date.now() - t0
+    if (manual && elapsed < 280) {
+      await new Promise((r) => setTimeout(r, 280 - elapsed))
+    }
     overview.value = ov
     trends.value = Array.isArray(tr) ? tr : []
     pareto.value = Array.isArray(pa) ? pa : []
     failureModes.value = Array.isArray(fm?.items) ? fm.items : []
+    lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     if (ov.total_traces === 0) {
       mascot.setState('IDLE', '暂无上报数据，请通过 OTLP / Batch API 上报或注册真实 Agent 发起实验！')
     } else if (ov.loop_traces > 0) {
@@ -41,7 +53,7 @@ async function loadAll() {
   }
 }
 
-onMounted(loadAll)
+onMounted(() => loadAll(false))
 
 const trendOption = computed(() => {
   const labels = trends.value.map((t) => t.label)
@@ -357,15 +369,26 @@ const failureOption = computed(() => ({
 
     <!-- Middle Row: Quality vs Cost Trend + Capability Radar & Leaderboard -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      <div class="lg:col-span-7 pixel-card p-4">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h2 class="font-pixel text-sm text-doraInk">Quality vs Cost & Latency Trend</h2>
-            <p class="text-xs text-doraMuted">质量分柱状图叠加像素阶梯延迟/成本曲线</p>
+      <div class="lg:col-span-7 pixel-card overflow-hidden">
+        <div v-if="loading" class="pixel-loading-bar"></div>
+        <div class="p-4">
+          <div class="flex items-center justify-between mb-3 gap-2">
+            <div>
+              <h2 class="font-pixel text-sm text-doraInk">Quality vs Cost & Latency Trend</h2>
+              <p class="text-xs text-doraMuted">质量分柱状图叠加像素阶梯延迟/成本曲线</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span v-if="lastRefreshed" class="text-xs font-mono text-doraMuted">更新于 {{ lastRefreshed }}</span>
+              <button @click="loadAll(true)" :disabled="loading" class="pixel-btn text-xs py-1 px-2.5 min-w-[90px]">
+                <span v-if="loading" class="pixel-spinner"></span>
+                <span>{{ loading ? '刷新中...' : '刷新数据' }}</span>
+              </button>
+            </div>
           </div>
-          <button @click="loadAll" class="pixel-btn text-[11px] py-1 px-2.5">刷新数据</button>
+          <div class="transition-opacity duration-150" :class="loading ? 'opacity-55' : ''">
+            <EChartsBox :option="trendOption" height="310px" />
+          </div>
         </div>
-        <EChartsBox :option="trendOption" height="310px" />
       </div>
 
       <div class="lg:col-span-5 space-y-5">

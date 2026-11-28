@@ -13,14 +13,21 @@ const mascot = useMascotStore()
 const traces = ref<Trace[]>([])
 const total = ref(0)
 const loading = ref(false)
+const lastRefreshed = ref('')
 
 const search = ref((route.query.search as string) || '')
 const statusFilter = ref('')
 const loopFilter = ref((route.query.has_loop as string) || '')
 const toolFilter = ref('')
 
-async function fetchTraces() {
+async function fetchTraces(manual = false) {
+  if (loading.value) return
   loading.value = true
+  const t0 = Date.now()
+  if (manual) {
+    mascot.playClick()
+    mascot.setState('FLYING', '竹蜻蜓加速刷新 Trace 链路列表中...')
+  }
   try {
     const params: Record<string, any> = { limit: 60 }
     if (search.value.trim()) params.search = search.value.trim()
@@ -28,8 +35,14 @@ async function fetchTraces() {
     if (loopFilter.value) params.has_loop = loopFilter.value
     if (toolFilter.value.trim()) params.tool = toolFilter.value.trim()
     const res = await api.listTraces(params)
+    // Ensure crisp visible loading feedback when manually refreshed
+    const elapsed = Date.now() - t0
+    if (manual && elapsed < 280) {
+      await new Promise((r) => setTimeout(r, 280 - elapsed))
+    }
     traces.value = res.items
     total.value = res.total
+    lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     if (loopFilter.value === 'true') {
       mascot.setState('ALERT', `已筛选出 ${res.total} 条死循环异常 Trace，点击任意行进入 DAG 排查！`)
     } else {
@@ -49,7 +62,7 @@ watch(
   },
 )
 
-onMounted(fetchTraces)
+onMounted(() => fetchTraces(false))
 
 function taskScore(tr: Trace) {
   const sc = tr.scores?.find((s) => s.name === 'task_completion' && s.source !== 'HUMAN')
@@ -69,38 +82,43 @@ function taskScore(tr: Trace) {
             <p class="text-xs text-doraMuted">原生兼容 OTLP/HTTP (`gen_ai.*` / OpenInference)，共 {{ total }} 条链路</p>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span v-if="lastRefreshed" class="text-xs font-mono text-doraMuted">更新于 {{ lastRefreshed }}</span>
           <button
-            @click="loopFilter = loopFilter === 'true' ? '' : 'true'; fetchTraces()"
+            @click="loopFilter = loopFilter === 'true' ? '' : 'true'; fetchTraces(true)"
+            :disabled="loading"
             class="pixel-btn text-xs"
             :class="loopFilter === 'true' ? 'pixel-btn-red' : ''"
           >
             <PixelGadgetIcon name="alert" :size="14" />
             仅看死循环 Loop
           </button>
-          <button @click="fetchTraces" class="pixel-btn pixel-btn-blue text-xs">刷新查询</button>
+          <button @click="fetchTraces(true)" :disabled="loading" class="pixel-btn pixel-btn-blue text-xs min-w-[96px]">
+            <span v-if="loading" class="pixel-spinner"></span>
+            <span>{{ loading ? '刷新中...' : '刷新查询' }}</span>
+          </button>
         </div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
         <input
           v-model="search"
-          @keyup.enter="fetchTraces"
+          @keyup.enter="fetchTraces(true)"
           placeholder="搜索 Trace ID / 输入 / 输出..."
           class="pixel-input"
         />
-        <select v-model="statusFilter" @change="fetchTraces" class="pixel-select">
+        <select v-model="statusFilter" @change="fetchTraces(true)" class="pixel-select">
           <option value="">全部状态 (OK & ERROR)</option>
           <option value="OK">OK (正常)</option>
           <option value="ERROR">ERROR (异常)</option>
         </select>
         <input
           v-model="toolFilter"
-          @keyup.enter="fetchTraces"
+          @keyup.enter="fetchTraces(true)"
           placeholder="按工具名过滤 (如 query_order)"
           class="pixel-input"
         />
-        <select v-model="loopFilter" @change="fetchTraces" class="pixel-select">
+        <select v-model="loopFilter" @change="fetchTraces(true)" class="pixel-select">
           <option value="">死循环筛选: 全部</option>
           <option value="true">仅含死循环 (Loop Alert)</option>
           <option value="false">无死循环</option>
@@ -109,8 +127,9 @@ function taskScore(tr: Trace) {
     </div>
 
     <!-- Traces Table -->
-    <div class="pixel-card overflow-hidden">
-      <div class="overflow-x-auto">
+    <div class="pixel-card overflow-hidden relative">
+      <div v-if="loading" class="pixel-loading-bar"></div>
+      <div class="overflow-x-auto transition-opacity duration-150" :class="loading ? 'opacity-55 pointer-events-none' : ''">
         <table class="pixel-table">
           <thead>
             <tr>
@@ -131,9 +150,11 @@ function taskScore(tr: Trace) {
               @click="router.push(`/traces/${tr.id}`)"
               class="cursor-pointer"
             >
-              <td>
-                <div class="font-bold text-doraInk text-xs">{{ tr.agent_version || tr.name }}</div>
-                <div class="font-mono text-[10px] text-doraMuted">{{ tr.id }}</div>
+              <td class="max-w-[230px]">
+                <div class="font-bold text-doraInk text-xs truncate" :title="tr.agent_version || tr.name">
+                  {{ tr.agent_version || tr.name }}
+                </div>
+                <div class="font-mono text-[11px] text-doraMuted">{{ tr.id }}</div>
               </td>
               <td class="max-w-xs">
                 <div class="truncate text-xs text-doraInk font-medium" :title="tr.input">{{ tr.input || tr.name }}</div>
@@ -152,14 +173,14 @@ function taskScore(tr: Trace) {
                   </span>
                 </div>
               </td>
-              <td class="font-mono text-xs">
+              <td class="font-mono text-xs whitespace-nowrap">
                 <span>{{ tr.span_count }} spans</span>
                 <span class="text-doraMuted"> / {{ tr.tool_call_count }} tools</span>
               </td>
-              <td class="font-mono text-xs font-bold">{{ tr.total_latency_ms }} ms</td>
-              <td class="font-mono text-xs">
+              <td class="font-mono text-xs font-bold whitespace-nowrap">{{ tr.total_latency_ms }} ms</td>
+              <td class="font-mono text-xs whitespace-nowrap">
                 <div>{{ tr.total_tokens }} tok</div>
-                <div class="text-[10px] text-[#C2410C]">${{ tr.total_cost_usd.toFixed(4) }}</div>
+                <div class="text-[11px] text-[#C2410C]">${{ tr.total_cost_usd.toFixed(4) }}</div>
               </td>
               <td>
                 <span
@@ -171,13 +192,19 @@ function taskScore(tr: Trace) {
                 </span>
                 <span v-else class="text-xs text-doraMuted">--</span>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <button
                   @click.stop="router.push(`/traces/${tr.id}`)"
-                  class="pixel-btn pixel-btn-blue text-[10px] py-1 px-2"
+                  class="pixel-btn pixel-btn-blue text-xs py-1 px-2.5"
                 >
                   剖析 →
                 </button>
+              </td>
+            </tr>
+            <tr v-if="loading && traces.length === 0">
+              <td colspan="8" class="text-center py-10 text-doraBlue font-bold">
+                <span class="pixel-spinner mr-2 align-middle"></span>
+                正在加载 Trace 链路数据...
               </td>
             </tr>
             <tr v-if="!loading && traces.length === 0">

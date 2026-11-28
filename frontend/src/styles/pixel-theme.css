@@ -259,3 +259,40 @@ pre {
 .animate-pixel-jump {
   animation: pixel-jump 0.55s steps(2) infinite;
 }
+
+@keyframes pixel-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pixel-bar-slide {
+  0% { background-position: 0 0; }
+  100% { background-position: 32px 0; }
+}
+
+.pixel-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 2px;
+  animation: pixel-spin 0.65s steps(8) infinite;
+  flex-shrink: 0;
+}
+
+.pixel-loading-bar {
+  height: 5px;
+  width: 100%;
+  background: repeating-linear-gradient(
+    90deg,
+    #009EE3 0px,
+    #009EE3 12px,
+    #FFD400 12px,
+    #FFD400 20px,
+    #FF6B9D 20px,
+    #FF6B9D 32px
+  );
+  background-size: 32px 100%;
+  animation: pixel-bar-slide 0.45s linear infinite;
+  border-bottom: 2px solid var(--pixel-ink);
+}
