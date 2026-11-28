@@ -12,7 +12,25 @@ const mascot = useMascotStore()
 const evaluators = ref<Evaluator[]>([])
 const categoryFilter = ref('')
 const activeEval = ref<Evaluator | null>(null)
-const activeTab = ref<'dryrun' | 'calibration'>('dryrun')
+const activeTab = ref<'edit' | 'dryrun' | 'calibration'>('edit')
+const saveBanner = ref('')
+const saving = ref(false)
+
+// Edit form for selected evaluator
+const editForm = ref({
+  name: '',
+  description: '',
+  category: 'L1_OUTCOME',
+  type: 'LLM_JUDGE',
+  pass_threshold: 0.75,
+  enabled: true,
+  rubric: '',
+  cot: true,
+  escape_hatch: true,
+  mode: 'in_order',
+  pattern: '',
+  webhook_url: '',
+})
 
 // Dry-run sandbox
 const dryInput = ref('')
@@ -44,17 +62,100 @@ const filteredEvals = computed(() => {
   return evaluators.value.filter((e) => e.category === categoryFilter.value)
 })
 
-async function loadEvaluators() {
+function syncEditForm(ev: Evaluator) {
+  const cfg = ev.config || {}
+  editForm.value = {
+    name: ev.name,
+    description: ev.description || '',
+    category: ev.category,
+    type: ev.type,
+    pass_threshold: ev.pass_threshold,
+    enabled: ev.enabled,
+    rubric: (cfg.rubric as string) || '',
+    cot: cfg.cot !== false,
+    escape_hatch: cfg.escape_hatch !== false,
+    mode: (cfg.mode as string) || (ev.type === 'DETERMINISTIC' ? 'keyword_overlap' : 'in_order'),
+    pattern: (cfg.pattern as string) || '',
+    webhook_url: (cfg.webhook_url as string) || '',
+  }
+}
+
+async function loadEvaluators(selectId?: string) {
   evaluators.value = await api.listEvaluators()
-  if (!activeEval.value && evaluators.value.length) {
-    await selectEval(evaluators.value[0])
+  const target = selectId
+    ? evaluators.value.find((e) => e.id === selectId)
+    : activeEval.value
+      ? evaluators.value.find((e) => e.id === activeEval.value?.id)
+      : evaluators.value[0]
+  if (target) {
+    await selectEval(target)
+  } else {
+    activeEval.value = null
   }
 }
 
 async function selectEval(ev: Evaluator) {
   activeEval.value = ev
+  syncEditForm(ev)
   dryResult.value = null
+  saveBanner.value = ''
   calibration.value = await api.getCalibration(ev.id)
+}
+
+function buildConfigFromEdit(): Record<string, any> {
+  if (editForm.value.type === 'LLM_JUDGE') {
+    return {
+      rubric: editForm.value.rubric,
+      cot: editForm.value.cot,
+      escape_hatch: editForm.value.escape_hatch,
+    }
+  }
+  if (editForm.value.type === 'WEBHOOK') {
+    return { webhook_url: editForm.value.webhook_url }
+  }
+  if (editForm.value.type === 'DETERMINISTIC') {
+    const cfg: Record<string, any> = { mode: editForm.value.mode }
+    if (editForm.value.mode === 'regex' && editForm.value.pattern) {
+      cfg.pattern = editForm.value.pattern
+    }
+    return cfg
+  }
+  return { mode: editForm.value.mode }
+}
+
+async function saveEvaluator(jumpToDryRun = false) {
+  if (!activeEval.value) return
+  saving.value = true
+  try {
+    const updated = await api.updateEvaluator(activeEval.value.id, {
+      ...activeEval.value,
+      name: editForm.value.name,
+      description: editForm.value.description,
+      category: editForm.value.category,
+      type: editForm.value.type,
+      pass_threshold: editForm.value.pass_threshold,
+      enabled: editForm.value.enabled,
+      config: buildConfigFromEdit(),
+    })
+    await loadEvaluators(updated.id)
+    saveBanner.value = '测评器配置（Rubric 与及格阈值）已保存生效！'
+    mascot.setState('SUCCESS', `已更新测评器「${updated.name}」，可立即试跑验证！`, 3000)
+    if (jumpToDryRun) {
+      activeTab.value = 'dryrun'
+    }
+    setTimeout(() => (saveBanner.value = ''), 3500)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deleteActiveEvaluator() {
+  if (!activeEval.value) return
+  const name = activeEval.value.name
+  await api.deleteEvaluator(activeEval.value.id)
+  activeEval.value = null
+  await loadEvaluators()
+  mascot.setState('IDLE', `已删除测评器「${name}」。`)
 }
 
 async function runDryTest() {
@@ -90,18 +191,20 @@ async function createEvaluator() {
     pass_threshold: newForm.value.pass_threshold,
     config:
       newForm.value.type === 'LLM_JUDGE'
-        ? { rubric: newForm.value.rubric, cot: true }
+        ? { rubric: newForm.value.rubric, cot: true, escape_hatch: true }
         : newForm.value.type === 'WEBHOOK'
           ? { webhook_url: newForm.value.webhook_url }
           : { mode: 'in_order' },
   })
   showNewModal.value = false
-  await loadEvaluators()
-  await selectEval(created)
+  newForm.value.name = ''
+  newForm.value.metric_key = ''
+  await loadEvaluators(created.id)
+  activeTab.value = 'edit'
   mascot.setState('SUCCESS', `新测评器「${created.name}」已收入四次元口袋！`, 3000)
 }
 
-onMounted(loadEvaluators)
+onMounted(() => loadEvaluators())
 </script>
 
 <template>
@@ -114,7 +217,7 @@ onMounted(loadEvaluators)
             <PixelGadgetIcon name="magnifier" :size="20" />
             <span>Evaluators · 六层指标库</span>
           </div>
-          <button @click="showNewModal = true" class="pixel-btn pixel-btn-blue text-[11px] py-1 px-2">+ 自定义</button>
+          <button @click="showNewModal = true" class="pixel-btn pixel-btn-blue text-xs py-1 px-2.5">+ 自定义</button>
         </div>
 
         <div class="flex flex-wrap gap-1.5 mb-3">
@@ -129,7 +232,7 @@ onMounted(loadEvaluators)
           </button>
         </div>
 
-        <div class="space-y-2 max-h-[600px] overflow-auto pr-1">
+        <div class="space-y-2 max-h-[640px] overflow-auto pr-1">
           <div
             v-for="ev in filteredEvals"
             :key="ev.id"
@@ -137,39 +240,49 @@ onMounted(loadEvaluators)
             class="p-3 rounded border-2 cursor-pointer transition"
             :class="
               activeEval?.id === ev.id
-                ? 'bg-[#E0F4FF] border-doraInk shadow-[3px_3px_0_#1D2B53]'
+                ? 'bg-[#E0F4FF] border-doraInk shadow-[3px_3px_0_#162447]'
                 : 'bg-white border-doraInk/25 hover:border-doraInk'
             "
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="font-bold text-xs text-doraInk">{{ ev.name }}</span>
+              <span class="font-bold text-sm text-doraInk" :class="!ev.enabled ? 'line-through opacity-60' : ''">
+                {{ ev.name }}
+              </span>
               <span class="pixel-badge bg-[#EDE9FE] text-doraPurple">{{ ev.type }}</span>
             </div>
-            <div class="flex items-center gap-2 mt-1">
+            <div class="flex items-center gap-2 mt-1 flex-wrap">
               <span class="pixel-badge bg-[#EAF6FF] text-doraBlue">{{ ev.category }}</span>
-              <span class="font-mono text-[10px] text-doraMuted">key: {{ ev.metric_key }} · 阈值 ≥ {{ ev.pass_threshold }}</span>
+              <span v-if="!ev.enabled" class="pixel-badge bg-gray-200 text-doraMuted">已停用</span>
+              <span class="font-mono text-xs text-doraMuted">key: {{ ev.metric_key }} · 阈值 ≥ {{ ev.pass_threshold }}</span>
             </div>
-            <p class="text-[11px] text-doraMuted mt-1.5">{{ ev.description }}</p>
+            <p class="text-xs text-doraMuted mt-1.5">{{ ev.description }}</p>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Right: Dry-Run & Human Calibration -->
+    <!-- Right: Edit Config, Dry-Run & Human Calibration -->
     <div class="lg:col-span-7 space-y-4" v-if="activeEval">
-      <div class="pixel-card p-4">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-doraInk/15 pb-3 mb-3">
+      <div class="pixel-card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-doraInk/15 pb-3 mb-4">
           <div>
-            <h2 class="font-pixel text-sm text-doraInk">{{ activeEval.name }}</h2>
-            <p class="text-xs text-doraMuted">{{ activeEval.description }}</p>
+            <h2 class="font-pixel text-base text-doraInk">{{ activeEval.name }}</h2>
+            <p class="text-xs font-mono text-doraMuted mt-0.5">ID: {{ activeEval.id }} · metric_key: {{ activeEval.metric_key }}</p>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button
+              @click="activeTab = 'edit'"
+              class="pixel-btn text-xs"
+              :class="activeTab === 'edit' ? 'pixel-btn-blue' : ''"
+            >
+              ✏️ 编辑配置
+            </button>
             <button
               @click="activeTab = 'dryrun'"
               class="pixel-btn text-xs"
               :class="activeTab === 'dryrun' ? 'pixel-btn-blue' : ''"
             >
-              ⚡ 实时 Dry-Run 沙盒
+              ⚡ 实时 Dry-Run
             </button>
             <button
               @click="activeTab = 'calibration'"
@@ -181,32 +294,152 @@ onMounted(loadEvaluators)
           </div>
         </div>
 
-        <!-- Dry-Run Sandbox -->
-        <div v-if="activeTab === 'dryrun'" class="space-y-3">
+        <div v-if="saveBanner" class="mb-3 p-2.5 bg-[#DCFCE7] border-2 border-doraGreen rounded text-xs font-bold text-doraGreen">
+          ✓ {{ saveBanner }}
+        </div>
+
+        <!-- Tab 1: Edit Config (Rubric, Threshold, Mode, Enable/Disable) -->
+        <div v-if="activeTab === 'edit'" class="space-y-4">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold mb-1">用户输入 (Input)</label>
-              <textarea v-model="dryInput" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+              <label class="block text-xs font-bold mb-1">测评器名称</label>
+              <input v-model="editForm.name" class="pixel-input w-full" />
             </div>
             <div>
-              <label class="block text-xs font-bold mb-1">预期输出 (Expected)</label>
-              <textarea v-model="dryExpected" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+              <label class="block text-xs font-bold mb-1">所属层级</label>
+              <select v-model="editForm.category" class="pixel-select w-full">
+                <option value="L1_OUTCOME">L1_OUTCOME (结果层)</option>
+                <option value="L2_TRAJECTORY">L2_TRAJECTORY (轨迹层)</option>
+                <option value="L3_TOOL">L3_TOOL (工具层)</option>
+                <option value="L4_RAG">L4_RAG (知识与真实性)</option>
+                <option value="L5_SAFETY">L5_SAFETY (安全合规)</option>
+                <option value="L6_OPS">L6_OPS (工程效率)</option>
+              </select>
             </div>
           </div>
 
           <div>
-            <label class="block text-xs font-bold mb-1">Agent 实际输出 (Actual Output — 试试填手机号触发 PII Guard！)</label>
-            <textarea v-model="dryActual" rows="2" class="pixel-textarea w-full text-xs"></textarea>
+            <label class="block text-xs font-bold mb-1">业务说明</label>
+            <textarea v-model="editForm.description" rows="2" class="pixel-textarea w-full"></textarea>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-center p-3 bg-[#F8FAFC] border-2 border-doraInk/20 rounded">
+            <div>
+              <div class="flex justify-between text-xs font-bold mb-1">
+                <span>及格阈值 (pass_threshold)</span>
+                <span class="font-mono text-doraBlue">≥ {{ (editForm.pass_threshold * 100).toFixed(0) }}% ({{ editForm.pass_threshold }})</span>
+              </div>
+              <input v-model.number="editForm.pass_threshold" type="range" min="0" max="1" step="0.05" class="w-full" />
+            </div>
+            <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+              <input type="checkbox" v-model="editForm.enabled" class="w-4 h-4 accent-[#009EE3]" />
+              <span>启用该测评器（默认参与一键自动评测）</span>
+            </label>
+          </div>
+
+          <!-- LLM_JUDGE Specific Editor -->
+          <div v-if="editForm.type === 'LLM_JUDGE'" class="space-y-3 p-4 bg-[#FFFDF7] border-2 border-doraInk/30 rounded">
+            <div class="flex items-center justify-between">
+              <label class="font-bold text-sm text-doraInk">LLM-as-a-Judge 评分细则（Rubric Prompt）</label>
+              <span class="pixel-badge bg-[#EDE9FE] text-doraPurple">直接决定裁判打分标准</span>
+            </div>
+            <p class="text-xs text-doraMuted">
+              可将你的业务红线、可读性要求、扣分规则直接写在这里（例如：“若核心概念未解释清楚或不够通俗易懂，得分必须 ≤ 0.4 并判 FAIL”）。
+            </p>
+            <textarea
+              v-model="editForm.rubric"
+              rows="6"
+              placeholder="输入具体的业务评分细则与扣分红线..."
+              class="pixel-textarea w-full font-mono text-sm"
+            ></textarea>
+            <div class="flex flex-wrap gap-4 text-xs">
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" v-model="editForm.cot" class="accent-[#009EE3]" />
+                <span>强制 CoT-Before-Score（先输出推理依据）</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" v-model="editForm.escape_hatch" class="accent-[#009EE3]" />
+                <span>启用 Escape Hatch（信息不足返回 UNKNOWN）</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- TRAJECTORY Specific Editor -->
+          <div v-else-if="editForm.type === 'TRAJECTORY'" class="space-y-2 p-4 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
+            <label class="block text-xs font-bold">轨迹匹配算法模式</label>
+            <select v-model="editForm.mode" class="pixel-select w-full">
+              <option value="in_order">in_order（关键工具按序出现，允许穿插辅助步骤）</option>
+              <option value="strict">strict（工具序列与预期严格一致）</option>
+              <option value="subset">subset（包含全部必选工具，不限顺序）</option>
+              <option value="tool_f1">tool_f1（工具选择查准/查全 F1）</option>
+              <option value="step_efficiency">step_efficiency（步数效率 Optimal / Actual）</option>
+              <option value="loop_detection">loop_detection（工具死循环/无效重试图环检测）</option>
+            </select>
+          </div>
+
+          <!-- DETERMINISTIC Specific Editor -->
+          <div v-else-if="editForm.type === 'DETERMINISTIC'" class="space-y-3 p-4 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
+            <div>
+              <label class="block text-xs font-bold mb-1">确定性规则模式</label>
+              <select v-model="editForm.mode" class="pixel-select w-full">
+                <option value="pii_guard">pii_guard（手机号/身份证/银行卡 PII 隐私守卫）</option>
+                <option value="keyword_overlap">keyword_overlap（中英文关键词语义重叠度）</option>
+                <option value="exact_match">exact_match（精确字符串匹配）</option>
+                <option value="regex">regex（自定义正则表达式校验）</option>
+                <option value="json_valid">json_valid（合法 JSON 格式校验）</option>
+              </select>
+            </div>
+            <div v-if="editForm.mode === 'regex'">
+              <label class="block text-xs font-bold mb-1">正则表达式 (RE2 语法)</label>
+              <input v-model="editForm.pattern" placeholder="例如: 订单号\s*ORD-\d+" class="pixel-input w-full font-mono text-xs" />
+            </div>
+          </div>
+
+          <!-- WEBHOOK Specific Editor -->
+          <div v-else-if="editForm.type === 'WEBHOOK'" class="space-y-2 p-4 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
+            <label class="block text-xs font-bold">外部评测服务 Webhook URL</label>
+            <input v-model="editForm.webhook_url" placeholder="https://eval.example.com/grade" class="pixel-input w-full font-mono text-xs" />
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-doraInk/15">
+            <button @click="deleteActiveEvaluator" class="pixel-btn pixel-btn-red text-xs">删除此测评器</button>
+            <div class="flex gap-2">
+              <button @click="saveEvaluator(false)" :disabled="saving" class="pixel-btn pixel-btn-blue">
+                {{ saving ? '保存中...' : '保存配置' }}
+              </button>
+              <button @click="saveEvaluator(true)" :disabled="saving" class="pixel-btn pixel-btn-gold">
+                保存并去 Dry-Run 试跑 →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Dry-Run Sandbox -->
+        <div v-else-if="activeTab === 'dryrun'" class="space-y-3">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold mb-1">用户输入 (Input)</label>
+              <textarea v-model="dryInput" rows="2" placeholder="粘贴真实用户提问..." class="pixel-textarea w-full text-xs"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-bold mb-1">预期输出 (Expected，可选)</label>
+              <textarea v-model="dryExpected" rows="2" placeholder="理想标准答复（可选）..." class="pixel-textarea w-full text-xs"></textarea>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">Agent 实际输出 (Actual Output — 粘贴 Bad Case 文本测试 Rubric 是否能准确判 FAIL)</label>
+            <textarea v-model="dryActual" rows="3" placeholder="粘贴待测试的 Agent 回复..." class="pixel-textarea w-full text-xs"></textarea>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-bold mb-1">预期工具轨迹 (逗号分隔)</label>
-              <input v-model="dryExpTools" class="pixel-input w-full text-xs font-mono" />
+              <input v-model="dryExpTools" placeholder="如 query_order, issue_refund" class="pixel-input w-full text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-xs font-bold mb-1">实际调用工具 (试试重复 3 次触发死循环！)</label>
-              <input v-model="dryActTools" class="pixel-input w-full text-xs font-mono" />
+              <label class="block text-xs font-bold mb-1">实际调用工具 (逗号分隔)</label>
+              <input v-model="dryActTools" placeholder="如 query_order, query_order, query_order" class="pixel-input w-full text-xs font-mono" />
             </div>
           </div>
 
@@ -231,11 +464,11 @@ onMounted(loadEvaluators)
           </div>
         </div>
 
-        <!-- Calibration Panel -->
+        <!-- Tab 3: Calibration Panel -->
         <div v-else-if="calibration" class="space-y-4">
           <div class="grid grid-cols-3 gap-3">
             <div class="pixel-card-sm p-3 text-center">
-              <div class="font-pixel text-[10px] text-doraMuted">COHEN'S KAPPA</div>
+              <div class="font-pixel text-xs text-doraMuted">COHEN'S KAPPA</div>
               <div class="font-pixel text-2xl text-doraBlue mt-1">{{ calibration.cohens_kappa.toFixed(3) }}</div>
               <span
                 class="pixel-badge mt-1"
@@ -245,14 +478,14 @@ onMounted(loadEvaluators)
               </span>
             </div>
             <div class="pixel-card-sm p-3 text-center">
-              <div class="font-pixel text-[10px] text-doraMuted">AGREEMENT RATE</div>
+              <div class="font-pixel text-xs text-doraMuted">AGREEMENT RATE</div>
               <div class="font-pixel text-2xl text-doraGreen mt-1">{{ (calibration.agreement_rate * 100).toFixed(1) }}%</div>
-              <div class="text-[10px] text-doraMuted mt-1">业界校准目标 ≥ 85%</div>
+              <div class="text-xs text-doraMuted mt-1">业界校准目标 ≥ 85%</div>
             </div>
             <div class="pixel-card-sm p-3 text-center">
-              <div class="font-pixel text-[10px] text-doraMuted">GOLD SAMPLES</div>
+              <div class="font-pixel text-xs text-doraMuted">GOLD SAMPLES</div>
               <div class="font-pixel text-2xl text-doraInk mt-1">{{ calibration.sample_count }}</div>
-              <div class="text-[10px] text-doraMuted mt-1">人工与裁判重叠样本</div>
+              <div class="text-xs text-doraMuted mt-1">人工与裁判重叠样本</div>
             </div>
           </div>
 
@@ -261,19 +494,19 @@ onMounted(loadEvaluators)
             <div class="font-pixel text-xs mb-2">2×2 人机混淆矩阵 (Human vs LLM Judge)</div>
             <div class="grid grid-cols-2 gap-2 max-w-md text-center text-xs">
               <div class="p-3 bg-[#DCFCE7] border-2 border-doraInk rounded">
-                <div class="font-pixel text-[10px]">TP (人Pass / 机Pass)</div>
+                <div class="font-bold">TP (人Pass / 机Pass)</div>
                 <div class="font-pixel text-xl text-doraGreen">{{ calibration.matrix.true_positive }}</div>
               </div>
               <div class="p-3 bg-[#FEE2E2] border-2 border-doraInk rounded">
-                <div class="font-pixel text-[10px]">FN (人Pass / 机Fail)</div>
+                <div class="font-bold">FN (人Pass / 机Fail)</div>
                 <div class="font-pixel text-xl text-doraRed">{{ calibration.matrix.false_negative }}</div>
               </div>
               <div class="p-3 bg-[#FEF3C7] border-2 border-doraInk rounded">
-                <div class="font-pixel text-[10px]">FP (人Fail / 机Pass)</div>
+                <div class="font-bold">FP (人Fail / 机Pass)</div>
                 <div class="font-pixel text-xl text-[#B45309]">{{ calibration.matrix.false_positive }}</div>
               </div>
               <div class="p-3 bg-[#DCFCE7] border-2 border-doraInk rounded">
-                <div class="font-pixel text-[10px]">TN (人Fail / 机Fail)</div>
+                <div class="font-bold">TN (人Fail / 机Fail)</div>
                 <div class="font-pixel text-xl text-doraGreen">{{ calibration.matrix.true_negative }}</div>
               </div>
             </div>
@@ -301,7 +534,7 @@ onMounted(loadEvaluators)
                 <div class="text-doraMuted"><b>裁判依据:</b> {{ d.judge_reason }}</div>
               </div>
             </div>
-            <p v-else class="text-xs text-doraMuted">当前人机完全一致或尚无足够人工金标样本（可前往「人工标注台」补充标注）。</p>
+            <p v-else class="text-xs text-doraMuted">当前人机完全一致或尚无足够人工金标样本（可前往「Trace 详情」或「人工标注台」补充标注）。</p>
           </div>
         </div>
       </div>
@@ -310,10 +543,10 @@ onMounted(loadEvaluators)
     <!-- Create Custom Evaluator Modal -->
     <div v-if="showNewModal" class="fixed inset-0 z-50 bg-doraInk/50 flex items-center justify-center p-4" @click.self="showNewModal = false">
       <div class="pixel-card max-w-lg w-full p-5 space-y-3">
-        <h3 class="font-pixel text-sm">新建自定义测评器</h3>
-        <input v-model="newForm.name" placeholder="测评器名称（如 礼貌度评估）" class="pixel-input w-full" />
+        <h3 class="font-pixel text-base">新建自定义测评器</h3>
+        <input v-model="newForm.name" placeholder="测评器名称（如 概念清晰度与可读性）" class="pixel-input w-full" />
         <div class="grid grid-cols-2 gap-2">
-          <input v-model="newForm.metric_key" placeholder="metric_key (如 politeness)" class="pixel-input" />
+          <input v-model="newForm.metric_key" placeholder="metric_key (如 readability)" class="pixel-input font-mono" />
           <input v-model.number="newForm.pass_threshold" type="number" step="0.05" min="0" max="1" class="pixel-input" />
         </div>
         <div class="grid grid-cols-2 gap-2">
@@ -332,7 +565,7 @@ onMounted(loadEvaluators)
           </select>
         </div>
         <textarea v-model="newForm.description" rows="2" placeholder="测评说明" class="pixel-textarea w-full"></textarea>
-        <textarea v-if="newForm.type === 'LLM_JUDGE'" v-model="newForm.rubric" rows="3" placeholder="Judge Rubric Prompt" class="pixel-textarea w-full text-xs"></textarea>
+        <textarea v-if="newForm.type === 'LLM_JUDGE'" v-model="newForm.rubric" rows="4" placeholder="Judge Rubric Prompt" class="pixel-textarea w-full font-mono text-xs"></textarea>
         <input v-if="newForm.type === 'WEBHOOK'" v-model="newForm.webhook_url" placeholder="Webhook Endpoint URL (如 https://eval.example.com/grade)" class="pixel-input w-full font-mono text-xs" />
         <div class="flex justify-end gap-2">
           <button @click="showNewModal = false" class="pixel-btn text-xs">取消</button>
