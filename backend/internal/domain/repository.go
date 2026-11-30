@@ -98,4 +98,12 @@ type Repository interface {
 	ListMCPServers(ctx context.Context, projectID string) ([]MCPServer, error)
 	GetMCPServer(ctx context.Context, id string) (*MCPServer, error)
 	GetMCPServerBySlug(ctx context.Context, projectID, slug string) (*MCPServer, error)
+
+	// Trace Diagnoses
+	SaveTraceDiagnosis(ctx context.Context, diag *TraceDiagnosis) error
+	UpdateTraceDiagnosis(ctx context.Context, diag *TraceDiagnosis) error
+	GetTraceDiagnosis(ctx context.Context, id string) (*TraceDiagnosis, error)
+	ListTraceDiagnosesByTrace(ctx context.Context, traceID string) ([]TraceDiagnosis, error)
+	ListTraceDiagnoses(ctx context.Context, filter DiagnosisFilter) ([]TraceDiagnosis, error)
+	DeleteTraceDiagnosis(ctx context.Context, id string) error
 }

@@ -322,6 +322,29 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
 	updated_at DATETIME NOT NULL,
 	UNIQUE(project_id, slug)
 );
+
+CREATE TABLE IF NOT EXISTS trace_diagnoses (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	trace_id TEXT NOT NULL,
+	severity TEXT NOT NULL DEFAULT 'HIGH',
+	category TEXT NOT NULL DEFAULT 'UNKNOWN',
+	category_label TEXT DEFAULT '',
+	summary TEXT DEFAULT '',
+	root_cause TEXT DEFAULT '',
+	error_chain_json TEXT DEFAULT '[]',
+	evidence_json TEXT DEFAULT '[]',
+	suggestions_json TEXT DEFAULT '[]',
+	log_digest TEXT DEFAULT '',
+	analysis_source TEXT NOT NULL DEFAULT 'RULE_ENGINE',
+	model TEXT DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'OPEN',
+	note TEXT DEFAULT '',
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_trace ON trace_diagnoses(trace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_diag_proj ON trace_diagnoses(project_id, created_at DESC);
 `
 	_, err := s.db.Exec(ddl)
 	return err
@@ -1647,4 +1670,174 @@ FROM mcp_servers WHERE project_id = ? AND slug = ?`, projectID, slug)
 		return nil, err
 	}
 	return &m, nil
+}
+
+// --- Trace Diagnoses ---
+
+func (s *Store) SaveTraceDiagnosis(ctx context.Context, d *domain.TraceDiagnosis) error {
+	now := time.Now().UTC()
+	if d.CreatedAt.IsZero() {
+		d.CreatedAt = now
+	}
+	if d.UpdatedAt.IsZero() {
+		d.UpdatedAt = d.CreatedAt
+	}
+	if d.Status == "" {
+		d.Status = "OPEN"
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO trace_diagnoses (
+	id, project_id, trace_id, severity, category, category_label,
+	summary, root_cause, error_chain_json, evidence_json, suggestions_json,
+	log_digest, analysis_source, model, status, note, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	severity=excluded.severity,
+	category=excluded.category,
+	category_label=excluded.category_label,
+	summary=excluded.summary,
+	root_cause=excluded.root_cause,
+	error_chain_json=excluded.error_chain_json,
+	evidence_json=excluded.evidence_json,
+	suggestions_json=excluded.suggestions_json,
+	log_digest=excluded.log_digest,
+	analysis_source=excluded.analysis_source,
+	model=excluded.model,
+	status=excluded.status,
+	note=excluded.note,
+	updated_at=excluded.updated_at`,
+		d.ID, d.ProjectID, d.TraceID, d.Severity, d.Category, d.CategoryLabel,
+		d.Summary, d.RootCause,
+		marshalJSON(d.ErrorChain, "[]"),
+		marshalJSON(d.Evidence, "[]"),
+		marshalJSON(d.Suggestions, "[]"),
+		d.LogDigest, d.AnalysisSource, d.Model, d.Status, d.Note,
+		d.CreatedAt, d.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateTraceDiagnosis(ctx context.Context, d *domain.TraceDiagnosis) error {
+	d.UpdatedAt = time.Now().UTC()
+	_, err := s.db.ExecContext(ctx, `
+UPDATE trace_diagnoses SET status = ?, note = ?, updated_at = ? WHERE id = ?`,
+		d.Status, d.Note, d.UpdatedAt, d.ID)
+	return err
+}
+
+func scanTraceDiagnosis(scanner interface{ Scan(dest ...any) error }) (domain.TraceDiagnosis, error) {
+	var d domain.TraceDiagnosis
+	var chainJSON, evJSON, sugJSON string
+	var tName, tStatus, tVer sql.NullString
+	err := scanner.Scan(
+		&d.ID, &d.ProjectID, &d.TraceID, &d.Severity, &d.Category, &d.CategoryLabel,
+		&d.Summary, &d.RootCause, &chainJSON, &evJSON, &sugJSON,
+		&d.LogDigest, &d.AnalysisSource, &d.Model, &d.Status, &d.Note,
+		&d.CreatedAt, &d.UpdatedAt,
+		&tName, &tStatus, &tVer,
+	)
+	if err != nil {
+		return d, err
+	}
+	d.TraceName = tName.String
+	d.TraceStatus = tStatus.String
+	d.AgentVersion = tVer.String
+	_ = json.Unmarshal([]byte(chainJSON), &d.ErrorChain)
+	_ = json.Unmarshal([]byte(evJSON), &d.Evidence)
+	_ = json.Unmarshal([]byte(sugJSON), &d.Suggestions)
+	if d.ErrorChain == nil {
+		d.ErrorChain = []string{}
+	}
+	if d.Evidence == nil {
+		d.Evidence = []domain.DiagnosisEvidence{}
+	}
+	if d.Suggestions == nil {
+		d.Suggestions = []domain.DiagnosisAction{}
+	}
+	return d, nil
+}
+
+const traceDiagnosisSelect = `
+SELECT d.id, d.project_id, d.trace_id, d.severity, d.category, d.category_label,
+	d.summary, d.root_cause, d.error_chain_json, d.evidence_json, d.suggestions_json,
+	d.log_digest, d.analysis_source, d.model, d.status, d.note, d.created_at, d.updated_at,
+	t.name, t.status, t.agent_version
+FROM trace_diagnoses d
+LEFT JOIN traces t ON t.id = d.trace_id`
+
+func (s *Store) GetTraceDiagnosis(ctx context.Context, id string) (*domain.TraceDiagnosis, error) {
+	row := s.db.QueryRowContext(ctx, traceDiagnosisSelect+` WHERE d.id = ?`, id)
+	d, err := scanTraceDiagnosis(row)
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (s *Store) ListTraceDiagnosesByTrace(ctx context.Context, traceID string) ([]domain.TraceDiagnosis, error) {
+	rows, err := s.db.QueryContext(ctx, traceDiagnosisSelect+` WHERE d.trace_id = ? ORDER BY d.created_at DESC`, traceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	res := []domain.TraceDiagnosis{}
+	for rows.Next() {
+		d, err := scanTraceDiagnosis(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, d)
+	}
+	return res, nil
+}
+
+func (s *Store) ListTraceDiagnoses(ctx context.Context, filter domain.DiagnosisFilter) ([]domain.TraceDiagnosis, error) {
+	where := []string{"d.project_id = ?"}
+	args := []any{filter.ProjectID}
+	if filter.TraceID != "" {
+		where = append(where, "d.trace_id = ?")
+		args = append(args, filter.TraceID)
+	}
+	if filter.Status != "" {
+		where = append(where, "d.status = ?")
+		args = append(args, filter.Status)
+	}
+	if filter.Category != "" {
+		where = append(where, "d.category = ?")
+		args = append(args, filter.Category)
+	}
+	if filter.Severity != "" {
+		where = append(where, "d.severity = ?")
+		args = append(args, filter.Severity)
+	}
+	if filter.Search != "" {
+		like := "%" + filter.Search + "%"
+		where = append(where, "(d.trace_id LIKE ? OR d.summary LIKE ? OR d.root_cause LIKE ? OR d.note LIKE ? OR COALESCE(t.name,'') LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	query := traceDiagnosisSelect + " WHERE " + strings.Join(where, " AND ") + " ORDER BY d.created_at DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	res := []domain.TraceDiagnosis{}
+	for rows.Next() {
+		d, err := scanTraceDiagnosis(rows)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, d)
+	}
+	return res, nil
+}
+
+func (s *Store) DeleteTraceDiagnosis(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM trace_diagnoses WHERE id = ?`, id)
+	return err
 }

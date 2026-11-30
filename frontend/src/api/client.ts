@@ -24,6 +24,7 @@ import type {
   ScoreLogItem,
   SkillAsset,
   Trace,
+  TraceDiagnosis,
   TraceGraph,
   TrendPoint,
 } from './types'
@@ -56,7 +57,25 @@ export const api = {
   promoteTrace: (id: string, payload: { target: 'dataset' | 'annotation_queue'; dataset_id?: string; queue_id?: string; expected_output?: string }) =>
     http.post(`/traces/${id}/promote`, payload).then((r) => r.data),
   evaluateTrace: (id: string, payload?: { evaluator_ids?: string[]; expected_output?: string; expected_trajectory?: string[] }) =>
-    http.post<{ trace_id: string; evaluated_count: number; judge_configured: boolean; scores: Score[] }>(`/traces/${id}/evaluate`, payload || {}).then((r) => r.data),
+    http.post<{ trace_id: string; evaluated_count: number; judge_configured: boolean; scores: Score[] }>(`/traces/${id}/evaluate`, payload || {}, { timeout: 60000 }).then((r) => r.data),
+  diagnoseTrace: (id: string, payload?: { mode?: 'auto' | 'rule_only'; extra_context?: string }) =>
+    http.post<TraceDiagnosis>(`/traces/${id}/diagnose`, payload || {}, { timeout: 60000 }).then((r) => r.data),
+  listTraceDiagnoses: (id: string) =>
+    http.get<{ items: TraceDiagnosis[]; total: number }>(`/traces/${id}/diagnoses`).then((r) => r.data),
+  listDiagnoses: (params?: Record<string, any>) =>
+    http
+      .get<{
+        items: TraceDiagnosis[]
+        total: number
+        open_count: number
+        resolved_count: number
+        critical_count: number
+        llm_count: number
+      }>('/diagnoses', { params })
+      .then((r) => r.data),
+  updateDiagnosis: (id: string, payload: { status?: string; note?: string }) =>
+    http.patch<TraceDiagnosis>(`/diagnoses/${id}`, payload).then((r) => r.data),
+  deleteDiagnosis: (id: string) => http.delete<{ deleted: boolean; id: string }>(`/diagnoses/${id}`).then((r) => r.data),
   humanExportUrl: () => `${pathPrefix}/api/v1/scores/human-export`,
   sendDemoOTLP: (payload: any) => axios.post(`${pathPrefix}/v1/traces`, payload).then((r) => r.data),
 

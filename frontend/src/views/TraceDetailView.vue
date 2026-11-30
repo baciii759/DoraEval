@@ -6,6 +6,7 @@ import type { Dataset, Evaluator, JudgeSettings, Observation, Trace, TraceGraph 
 import TraceWaterfall from '../components/TraceWaterfall.vue'
 import TraceDagGraph from '../components/TraceDagGraph.vue'
 import TraceCallLogs from '../components/TraceCallLogs.vue'
+import TraceDiagnosisPanel from '../components/TraceDiagnosisPanel.vue'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 import { useMascotStore } from '../stores/mascot'
 
@@ -38,6 +39,15 @@ const humanScoreNote = ref('')
 const selectedHumanEval = computed(() =>
   evaluators.value.find((e) => e.metric_key === humanMetricKey.value) || null,
 )
+
+const diagnosisPanelRef = ref<InstanceType<typeof TraceDiagnosisPanel> | null>(null)
+const errorSpanCount = computed(() => (trace.value?.observations || []).filter((o) => o.status === 'ERROR').length)
+
+function triggerErrorDiagnosis() {
+  diagnosisPanelRef.value?.openPanel()
+  document.getElementById('trace-diagnosis-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  void diagnosisPanelRef.value?.runDiagnosis('auto')
+}
 
 function metricLabel(key: string) {
   const found = evaluators.value.find((e) => e.metric_key === key)
@@ -172,6 +182,13 @@ async function submitQuickHumanScore() {
       </div>
 
       <div class="flex items-center gap-2 flex-wrap">
+        <button
+          v-if="trace.status === 'ERROR' || errorSpanCount > 0 || trace.has_loop"
+          @click="triggerErrorDiagnosis"
+          class="pixel-btn pixel-btn-red text-xs"
+        >
+          🩺 异常诊断分析
+        </button>
         <button @click="showPromoteModal = true" class="pixel-btn pixel-btn-pink text-xs">
           <PixelGadgetIcon name="door" :size="15" />
           任意门: 沉淀至测评集
@@ -188,6 +205,15 @@ async function submitQuickHumanScore() {
     </div>
 
     <TraceCallLogs :trace-id="trace.id" :selected-id="selectedObs?.id" @select="onSelectNode" />
+
+    <TraceDiagnosisPanel
+      ref="diagnosisPanelRef"
+      :trace-id="trace.id"
+      :trace-status="trace.status"
+      :error-span-count="errorSpanCount"
+      :has-loop="trace.has_loop"
+      @select="onSelectNode"
+    />
 
     <!-- View Mode Toggle -->
     <div class="flex items-center gap-2">

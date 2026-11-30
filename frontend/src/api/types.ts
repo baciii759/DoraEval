@@ -471,3 +471,40 @@ export interface AgentRuntimeBundle {
   mcpServers: Record<string, any>
   generated_at: string
 }
+
+export interface DiagnosisEvidence {
+  span_id: string
+  span_name: string
+  span_type: string
+  finding: string
+}
+
+export interface DiagnosisAction {
+  priority: 'P0' | 'P1' | 'P2' | string
+  action: string
+  owner?: string
+}
+
+export interface TraceDiagnosis {
+  id: string
+  project_id: string
+  trace_id: string
+  trace_name?: string
+  trace_status?: string
+  agent_version?: string
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | string
+  category: string
+  category_label: string
+  summary: string
+  root_cause: string
+  error_chain: string[]
+  evidence: DiagnosisEvidence[]
+  suggestions: DiagnosisAction[]
+  log_digest: string
+  analysis_source: 'LLM_ASSISTED' | 'RULE_ENGINE' | string
+  model?: string
+  status: 'OPEN' | 'RESOLVED' | 'IGNORED' | string
+  note?: string
+  created_at: string
+  updated_at: string
+}

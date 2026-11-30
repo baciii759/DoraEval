@@ -505,3 +505,52 @@ type AgentRuntimeBundle struct {
 	MCPServers map[string]any `json:"mcpServers"`
 	GeneratedAt time.Time     `json:"generated_at"`
 }
+
+// --- Error Trace Diagnosis ---
+
+type DiagnosisEvidence struct {
+	SpanID   string `json:"span_id"`
+	SpanName string `json:"span_name"`
+	SpanType string `json:"span_type"`
+	Finding  string `json:"finding"`
+}
+
+type DiagnosisAction struct {
+	Priority string `json:"priority"` // P0 | P1 | P2
+	Action   string `json:"action"`
+	Owner    string `json:"owner,omitempty"`
+}
+
+type TraceDiagnosis struct {
+	ID             string              `json:"id"`
+	ProjectID      string              `json:"project_id"`
+	TraceID        string              `json:"trace_id"`
+	TraceName      string              `json:"trace_name,omitempty"`
+	TraceStatus    string              `json:"trace_status,omitempty"`
+	AgentVersion   string              `json:"agent_version,omitempty"`
+	Severity       string              `json:"severity"`       // CRITICAL | HIGH | MEDIUM | LOW
+	Category       string              `json:"category"`       // NETWORK_GATEWAY | UPSTREAM_LLM_ERROR | RATE_LIMIT | TIMEOUT | TOOL_FAILURE | CONTEXT_OVERFLOW | LOOP_STUCK | AUTH_CONFIG | AGENT_LOGIC | UNKNOWN
+	CategoryLabel  string              `json:"category_label"` // Human-readable Chinese label
+	Summary        string              `json:"summary"`
+	RootCause      string              `json:"root_cause"`
+	ErrorChain     []string            `json:"error_chain"`
+	Evidence       []DiagnosisEvidence `json:"evidence"`
+	Suggestions    []DiagnosisAction   `json:"suggestions"`
+	LogDigest      string              `json:"log_digest"`
+	AnalysisSource string              `json:"analysis_source"` // LLM_ASSISTED | RULE_ENGINE
+	Model          string              `json:"model,omitempty"`
+	Status         string              `json:"status"` // OPEN | RESOLVED | IGNORED
+	Note           string              `json:"note,omitempty"`
+	CreatedAt      time.Time           `json:"created_at"`
+	UpdatedAt      time.Time           `json:"updated_at"`
+}
+
+type DiagnosisFilter struct {
+	ProjectID string
+	TraceID   string
+	Status    string
+	Category  string
+	Severity  string
+	Search    string
+	Limit     int
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"agenteval-platform/internal/diagnosis"
 	"agenteval-platform/internal/domain"
 	"agenteval-platform/internal/evaluator"
 	"agenteval-platform/internal/ingestion"
@@ -21,18 +22,20 @@ import (
 )
 
 type Server struct {
-	repo      domain.Repository
-	engine    *evaluator.Engine
-	expRunner *runner.ExperimentRunner
-	staticDir string
+	repo       domain.Repository
+	engine     *evaluator.Engine
+	diagEngine *diagnosis.Engine
+	expRunner  *runner.ExperimentRunner
+	staticDir  string
 }
 
 func NewServer(repo domain.Repository, engine *evaluator.Engine, expRunner *runner.ExperimentRunner, staticDir string) *Server {
 	return &Server{
-		repo:      repo,
-		engine:    engine,
-		expRunner: expRunner,
-		staticDir: staticDir,
+		repo:       repo,
+		engine:     engine,
+		diagEngine: diagnosis.NewEngine(),
+		expRunner:  expRunner,
+		staticDir:  staticDir,
 	}
 }
 
@@ -60,6 +63,13 @@ func (s *Server) Router() *gin.Engine {
 		api.GET("/traces/:id/logs", s.handleGetTraceLogs)
 		api.POST("/traces/:id/promote", s.handlePromoteTrace)
 		api.POST("/traces/:id/evaluate", s.handleEvaluateTrace)
+		api.POST("/traces/:id/diagnose", s.handleDiagnoseTrace)
+		api.GET("/traces/:id/diagnoses", s.handleListTraceDiagnosesByTrace)
+
+		// Saved Error Trace Diagnoses
+		api.GET("/diagnoses", s.handleListDiagnoses)
+		api.PATCH("/diagnoses/:id", s.handleUpdateDiagnosis)
+		api.DELETE("/diagnoses/:id", s.handleDeleteDiagnosis)
 
 		// Datasets
 		api.GET("/datasets", s.handleListDatasets)
