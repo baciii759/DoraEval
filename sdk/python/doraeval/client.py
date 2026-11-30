@@ -13,6 +13,7 @@ from typing import Any
 
 from .models import HostedPrompt, HostedSkill, RuntimeBundle, SpanRecord, TraceRecord
 from .tracer import TraceContext
+from .diagnostics import redact
 
 
 def _otlp_kv(key: str, value: Any) -> dict[str, Any]:
@@ -22,7 +23,7 @@ def _otlp_kv(key: str, value: Any) -> dict[str, Any]:
         return {"key": key, "value": {"intValue": str(value)}}
     if isinstance(value, float):
         return {"key": key, "value": {"doubleValue": value}}
-    return {"key": key, "value": {"stringValue": str(value)}}
+    return {"key": key, "value": {"stringValue": json.dumps(value, ensure_ascii=False) if isinstance(value, (dict,list)) else str(value)}}
 
 
 class DoraEvalClient:
@@ -264,6 +265,15 @@ class DoraEvalClient:
         self._cache_set(cache_key, bundle)
         return bundle
 
+    def get_trace(self, trace_id: str) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/traces/" + urllib.parse.quote(trace_id, safe=""))
+
+    def get_trace_logs(self, trace_id: str) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/traces/" + urllib.parse.quote(trace_id, safe="") + "/logs")
+
+    def list_traces(self, *, session_id: str = "", turn_id: str = "", status: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/traces", params={"session_id": session_id, "turn_id": turn_id, "status": status, "limit": str(limit), "offset": str(offset)})
+
     # ==================== 5. Multi-Step Trace & Score Uploading ====================
 
     def trace(
@@ -362,7 +372,7 @@ class DoraEvalClient:
                 }
             ]
         }
-        return self._request("POST", "/v1/traces", body=payload)
+        return self._request("POST", "/v1/traces", body=redact(payload))
 
     def _upload_batch(self, trace: TraceRecord) -> dict[str, Any]:
         obs_list = [
@@ -403,7 +413,7 @@ class DoraEvalClient:
                 }
             ]
         }
-        return self._request("POST", "/api/v1/ingest/batch", body=payload)
+        return self._request("POST", "/api/v1/ingest/batch", body=redact(payload))
 
     def submit_score(
         self,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agenteval-platform/internal/domain"
+	"agenteval-platform/internal/ingestion"
 	_ "modernc.org/sqlite"
 )
 
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS traces (
 	ended_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_traces_proj_time ON traces(project_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_traces_turn ON traces(project_id,json_extract(metadata_json, '$."folio.turn_id"'));
+CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(project_id,session_id,started_at DESC);
 
 CREATE TABLE IF NOT EXISTS observations (
 	id TEXT PRIMARY KEY,
@@ -388,6 +391,11 @@ func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
 // --- Traces & Observations ---
 
 func (s *Store) SaveTrace(ctx context.Context, t *domain.Trace) error {
+	t.Input = ingestion.RedactText(t.Input)
+	t.Output = ingestion.RedactText(t.Output)
+	if t.Metadata != nil {
+		t.Metadata = ingestion.Redact(t.Metadata).(map[string]any)
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT OR REPLACE INTO traces (
 	id, project_id, session_id, user_id, name, status, input, output,
@@ -426,6 +434,12 @@ INSERT OR REPLACE INTO observations (
 	}
 	defer stmt.Close()
 	for _, o := range obs {
+		o.Input = ingestion.RedactText(o.Input)
+		o.Output = ingestion.RedactText(o.Output)
+		o.StatusMessage = ingestion.RedactText(o.StatusMessage)
+		if o.Attributes != nil {
+			o.Attributes = ingestion.Redact(o.Attributes).(map[string]any)
+		}
 		_, err := stmt.ExecContext(ctx,
 			o.ID, o.TraceID, o.ParentObservationID, o.ProjectID, o.Type, o.Name, o.Model, o.Provider,
 			o.Input, o.Output, marshalJSON(o.Attributes, "{}"), o.Status, o.StatusMessage,
@@ -445,6 +459,15 @@ func (s *Store) ListTraces(ctx context.Context, f domain.TraceFilter) ([]domain.
 	if f.ProjectID != "" {
 		where = append(where, "project_id = ?")
 		args = append(args, f.ProjectID)
+	}
+
+	if f.SessionID != "" {
+		where = append(where, "session_id = ?")
+		args = append(args, f.SessionID)
+	}
+	if f.TurnID != "" {
+		where = append(where, `json_extract(metadata_json, '$."folio.turn_id"') = ?`)
+		args = append(args, f.TurnID)
 	}
 	if f.Status != "" {
 		where = append(where, "status = ?")

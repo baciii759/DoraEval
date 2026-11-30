@@ -413,6 +413,8 @@ type FailureModeStat struct {
 }
 
 type TraceFilter struct {
+	SessionID    string
+	TurnID       string
 	ProjectID    string
 	Search       string
 	Status       string

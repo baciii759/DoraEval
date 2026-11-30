@@ -1,6 +1,7 @@
 package ingestion
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -34,7 +35,12 @@ type OTLPSpan struct {
 	StartTimeUnixNano any            `json:"startTimeUnixNano"`
 	EndTimeUnixNano   any            `json:"endTimeUnixNano"`
 	Attributes        []OTLPKeyValue `json:"attributes"`
-	Status            struct {
+	Events            []struct {
+		Name         string         `json:"name"`
+		TimeUnixNano any            `json:"timeUnixNano"`
+		Attributes   []OTLPKeyValue `json:"attributes"`
+	} `json:"events"`
+	Status struct {
 		Code    int    `json:"code"` // 0=UNSET, 1=OK, 2=ERROR
 		Message string `json:"message"`
 	} `json:"status"`
@@ -64,7 +70,18 @@ func attrsToMap(kvs []OTLPKeyValue) map[string]any {
 			m[kv.Key] = parseInt64(kv.Value.IntValue)
 		}
 	}
-	return m
+
+	for key, value := range m {
+		if strings.HasPrefix(key, "doraeval.") {
+			if text, ok := value.(string); ok && (strings.HasPrefix(strings.TrimSpace(text), "{") || strings.HasPrefix(strings.TrimSpace(text), "[")) {
+				var structured any
+				if json.Unmarshal([]byte(fmt.Sprint(value)), &structured) == nil {
+					m[key] = structured
+				}
+			}
+		}
+	}
+	return Redact(m).(map[string]any)
 }
 
 func parseInt64(v any) int64 {
@@ -183,6 +200,17 @@ func ParseOTLP(projectID string, req *OTLPTraceRequest) ([]domain.Trace, []domai
 					sid = "sp_" + uuid.NewString()[:8]
 				}
 				attrs := attrsToMap(sp.Attributes)
+				if len(sp.Events) > 0 {
+					events := []any{}
+					for _, event := range sp.Events {
+						detail := attrsToMap(event.Attributes)
+						events = append(events, map[string]any{"name": event.Name, "time": parseNanoTime(event.TimeUnixNano), "attributes": detail})
+						if event.Name == "exception" && attrs["doraeval.error"] == nil {
+							attrs["doraeval.error"] = map[string]any{"type": detail["exception.type"], "message": detail["exception.message"], "stacktrace": detail["exception.stacktrace"]}
+						}
+					}
+					attrs["otel.events"] = events
+				}
 				st := parseNanoTime(sp.StartTimeUnixNano)
 				et := parseNanoTime(sp.EndTimeUnixNano)
 				lat := et.Sub(st).Milliseconds()
@@ -217,7 +245,7 @@ func ParseOTLP(projectID string, req *OTLPTraceRequest) ([]domain.Trace, []domai
 					Output:              attrString(attrs, "output.value", "gen_ai.completion", "tool.output"),
 					Attributes:          attrs,
 					Status:              status,
-					StatusMessage:       sp.Status.Message,
+					StatusMessage:       RedactText(sp.Status.Message),
 					StartTime:           st,
 					EndTime:             et,
 					LatencyMs:           lat,
@@ -227,7 +255,11 @@ func ParseOTLP(projectID string, req *OTLPTraceRequest) ([]domain.Trace, []domai
 				}
 				traceObsMap[tid] = append(traceObsMap[tid], obs)
 				if _, exists := traceMetaMap[tid]; !exists {
-					traceMetaMap[tid] = resAttrs
+					copy := map[string]any{}
+					for key, value := range resAttrs {
+						copy[key] = value
+					}
+					traceMetaMap[tid] = copy
 				}
 				if svcName != "" {
 					traceServiceMap[tid] = svcName
@@ -281,6 +313,11 @@ func ParseOTLP(projectID string, req *OTLPTraceRequest) ([]domain.Trace, []domai
 		}
 		if agentVer == "" {
 			agentVer = "otel-agent"
+		}
+		for key, value := range root.Attributes {
+			if key != "input.value" && key != "output.value" && !strings.HasPrefix(key, "doraeval.call.") && key != "doraeval.events" && key != "doraeval.error" {
+				traceMetaMap[tid][key] = value
+			}
 		}
 		tr := domain.Trace{
 			ID:             tid,

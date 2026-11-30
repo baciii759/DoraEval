@@ -177,7 +177,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, params url.
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("doraeval HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, &HTTPError{Status: resp.StatusCode, Body: RedactText(string(raw))}
 	}
 	return raw, nil
 }
@@ -361,6 +361,7 @@ type Trace struct {
 	Input        string
 	Output       string
 	Status       string
+	Attributes   map[string]any
 	Tags         []string
 	StartTime    time.Time
 	spans        []*Span
@@ -382,6 +383,7 @@ func (c *Client) StartTrace(name, input string) *Trace {
 		AgentVersion: c.agentVersion,
 		Input:        input,
 		Status:       "OK",
+		Attributes:   map[string]any{},
 		StartTime:    time.Now().UTC(),
 	}
 }
@@ -409,7 +411,7 @@ func (s *Span) End(output string, err error) {
 	s.Output = output
 	if err != nil {
 		s.Status = "ERROR"
-		s.StatusMessage = err.Error()
+		s.RecordError(err)
 	}
 }
 
@@ -435,7 +437,10 @@ func (t *Trace) Flush(ctx context.Context, output string, err error) error {
 		},
 	}
 	if err != nil {
-		root.StatusMessage = err.Error()
+		root.RecordError(err)
+	}
+	for key, value := range t.Attributes {
+		root.Attributes[key] = value
 	}
 	t.mu.Lock()
 	allSpans := append([]*Span{root}, t.spans...)
@@ -455,8 +460,11 @@ func otlpAttr(k string, v any) map[string]any {
 		return map[string]any{"key": k, "value": map[string]any{"boolValue": val}}
 	case float64:
 		return map[string]any{"key": k, "value": map[string]any{"doubleValue": val}}
+	case string:
+		return map[string]any{"key": k, "value": map[string]any{"stringValue": RedactText(val)}}
 	default:
-		return map[string]any{"key": k, "value": map[string]any{"stringValue": fmt.Sprintf("%v", val)}}
+		encoded, _ := json.Marshal(Redact(val))
+		return map[string]any{"key": k, "value": map[string]any{"stringValue": string(encoded)}}
 	}
 }
 
@@ -485,10 +493,10 @@ func (t *Trace) uploadOTLP(ctx context.Context, spans []*Span) error {
 			attrs = append(attrs, otlpAttr("gen_ai.provider.name", sp.Provider))
 		}
 		if sp.Input != "" {
-			attrs = append(attrs, otlpAttr("input.value", sp.Input))
+			attrs = append(attrs, otlpAttr("input.value", RedactText(sp.Input)))
 		}
 		if sp.Output != "" {
-			attrs = append(attrs, otlpAttr("output.value", sp.Output))
+			attrs = append(attrs, otlpAttr("output.value", RedactText(sp.Output)))
 		}
 		if sp.InputTokens > 0 {
 			attrs = append(attrs, otlpAttr("gen_ai.usage.input_tokens", sp.InputTokens))
@@ -496,7 +504,7 @@ func (t *Trace) uploadOTLP(ctx context.Context, spans []*Span) error {
 		if sp.OutputTokens > 0 {
 			attrs = append(attrs, otlpAttr("gen_ai.usage.output_tokens", sp.OutputTokens))
 		}
-		for k, v := range sp.Attributes {
+		for k, v := range Redact(sp.Attributes).(map[string]any) {
 			if v != nil && fmt.Sprintf("%v", v) != "" {
 				attrs = append(attrs, otlpAttr(k, v))
 			}
@@ -512,7 +520,7 @@ func (t *Trace) uploadOTLP(ctx context.Context, spans []*Span) error {
 			"name":              sp.Name,
 			"startTimeUnixNano": fmt.Sprintf("%d", sp.StartTime.UnixNano()),
 			"endTimeUnixNano":   fmt.Sprintf("%d", sp.EndTime.UnixNano()),
-			"status":            map[string]any{"code": code, "message": sp.StatusMessage},
+			"status":            map[string]any{"code": code, "message": RedactText(sp.StatusMessage)},
 			"attributes":        attrs,
 		})
 	}
@@ -531,8 +539,7 @@ func (t *Trace) uploadOTLP(ctx context.Context, spans []*Span) error {
 			},
 		},
 	}
-	_, err := t.client.doRequest(ctx, http.MethodPost, "/v1/traces", nil, payload)
-	return err
+	return t.client.sendTrace(ctx, "/v1/traces", payload)
 }
 
 func (t *Trace) uploadBatch(ctx context.Context, spans []*Span) error {
@@ -548,10 +555,13 @@ func (t *Trace) uploadBatch(ctx context.Context, spans []*Span) error {
 			"name":                  sp.Name,
 			"model":                 sp.Model,
 			"provider":              sp.Provider,
-			"input":                 sp.Input,
-			"output":                sp.Output,
+			"input":                 RedactText(sp.Input),
+			"output":                RedactText(sp.Output),
 			"status":                sp.Status,
-			"status_message":        sp.StatusMessage,
+			"status_message":        RedactText(sp.StatusMessage),
+			"attributes":            Redact(sp.Attributes),
+			"start_time":            sp.StartTime,
+			"end_time":              sp.EndTime,
 			"latency_ms":            sp.EndTime.Sub(sp.StartTime).Milliseconds(),
 			"input_tokens":          sp.InputTokens,
 			"output_tokens":         sp.OutputTokens,
@@ -561,19 +571,22 @@ func (t *Trace) uploadBatch(ctx context.Context, spans []*Span) error {
 	payload := map[string]any{
 		"traces": []map[string]any{
 			{
-				"id":            t.ID,
-				"name":          t.Name,
-				"agent_version": t.AgentVersion,
-				"session_id":    t.SessionID,
-				"user_id":       t.UserID,
-				"input":         t.Input,
-				"output":        t.Output,
-				"status":        t.Status,
-				"tags":          t.Tags,
-				"observations":  obs,
+				"id":               t.ID,
+				"name":             t.Name,
+				"agent_version":    t.AgentVersion,
+				"session_id":       t.SessionID,
+				"user_id":          t.UserID,
+				"input":            RedactText(t.Input),
+				"output":           RedactText(t.Output),
+				"status":           t.Status,
+				"tags":             t.Tags,
+				"metadata":         Redact(t.Attributes),
+				"started_at":       t.StartTime,
+				"ended_at":         spans[0].EndTime,
+				"total_latency_ms": spans[0].EndTime.Sub(t.StartTime).Milliseconds(),
+				"observations":     obs,
 			},
 		},
 	}
-	_, err := t.client.doRequest(ctx, http.MethodPost, "/api/v1/ingest/batch", nil, payload)
-	return err
+	return t.client.sendTrace(ctx, "/api/v1/ingest/batch", payload)
 }
