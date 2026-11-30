@@ -11,6 +11,7 @@ from doraeval import DoraEvalClient
 class _TestDoraEvalHandler(http.server.BaseHTTPRequestHandler):
     received_otlp = []
     received_batch = []
+    log_reads = 0
 
     def log_message(self, format, *args):
         return
@@ -24,7 +25,12 @@ class _TestDoraEvalHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.startswith("/api/v1/prompts/by-slug/support-sys"):
+        if self.path.startswith("/api/v1/traces/"):
+            self.__class__.log_reads += 1
+            self._send_json(200, {"trace": {"id": "tr_error"}, "entries": [], "revision": self.__class__.log_reads})
+        elif self.path.startswith("/api/v1/traces?"):
+            self._send_json(200, {"items": [], "total": 0, "query": self.path})
+        elif self.path.startswith("/api/v1/prompts/by-slug/support-sys"):
             self._send_json(200, {
                 "id": "prm_1", "name": "Support", "slug": "support-sys",
                 "active_version": 2, "variables": ["brand"], "content": "Hello DoraEval!"
@@ -78,6 +84,10 @@ class TestDoraEvalPythonSDK(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
+    def setUp(self):
+        _TestDoraEvalHandler.received_otlp.clear()
+        _TestDoraEvalHandler.received_batch.clear()
+
     def test_hosting_and_trace_uploads(self):
         client = DoraEvalClient(base_url=f"http://127.0.0.1:{self.port}", service_name="unit-agent", agent_version="v1.0")
 
@@ -121,6 +131,27 @@ class TestDoraEvalPythonSDK(unittest.TestCase):
                 sp.set_output("pong")
             tr2.set_output("done")
         self.assertEqual(len(_TestDoraEvalHandler.received_batch), 1)
+
+    def test_error_context_redaction_and_uncached_queries(self):
+        client = DoraEvalClient(base_url=f"http://127.0.0.1:{self.port}")
+        with client.trace("Failure", input_data="question", transport="batch") as trace:
+            try:
+                with trace.tool("provider") as span:
+                    span.set_request({"instructions": "complete context", "headers": {"Authorization": "Bearer private-key"}})
+                    raise RuntimeError("provider unavailable")
+            except RuntimeError:
+                pass
+        payload = _TestDoraEvalHandler.received_batch[-1]
+        raw = json.dumps(payload)
+        self.assertNotIn("private-key", raw)
+        self.assertIn("complete context", raw)
+        self.assertIn("stacktrace", raw)
+        self.assertIn("provider unavailable", raw)
+        first = client.get_trace_logs("tr_error")
+        second = client.get_trace_logs("tr_error")
+        self.assertGreater(second["revision"], first["revision"])
+        listed = client.list_traces(session_id="session/id", turn_id="turn-id", status="ERROR")
+        self.assertIn("turn_id=turn-id", listed["query"])
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import { redact, errorInfo } from './diagnostics.ts'
+export { redact, errorInfo } from './diagnostics.ts'
 export interface DoraEvalConfig {
   baseUrl: string
   projectId?: string
@@ -138,9 +140,13 @@ export class DoraEvalClient {
     return this.getJson<RuntimeBundle>('/api/v1/registry/bundle', params, `bundle:${JSON.stringify(params)}`)
   }
 
+  getTrace(id: string): Promise<Record<string, unknown>> { return this.getJson(`/api/v1/traces/${encodeURIComponent(id)}`) }
+  getTraceLogs(id: string): Promise<{ trace: Record<string, unknown>; entries: SpanInput[] }> { return this.getJson(`/api/v1/traces/${encodeURIComponent(id)}/logs`) }
+  listTraces(params?: { session_id?: string; turn_id?: string; status?: string; limit?: string; offset?: string }): Promise<{ items: Record<string, unknown>[]; total: number }> { return this.getJson('/api/v1/traces', params) }
+
   // --- Trace Uploading ---
 
-  startTrace(name: string, input: unknown, opts?: { sessionId?: string; userId?: string; agentVersion?: string; tags?: string[] }) {
+  startTrace(name: string, input: unknown, opts?: { sessionId?: string; userId?: string; agentVersion?: string; tags?: string[]; metadata?: Record<string, unknown> }) {
     const traceId = uid('tr')
     const rootId = uid('sp')
     const startedAt = Date.now()
@@ -154,8 +160,10 @@ export class DoraEvalClient {
           id: span.id || uid('sp'),
           parent_observation_id: span.parent_observation_id || rootId,
           ...span,
-          input: toText(span.input),
-          output: toText(span.output),
+          input: toText(redact(span.input)),
+          output: toText(redact(span.output)),
+          attributes: redact(span.attributes),
+          status_message: span.status_message ? redact(span.status_message) : undefined,
         })
       },
       async recordTool<T>(toolName: string, args: unknown, fn: () => Promise<T>): Promise<T> {
@@ -165,11 +173,11 @@ export class DoraEvalClient {
           this.addSpan({ type: 'TOOL', name: toolName, input: args, output: out, status: 'OK', latency_ms: Date.now() - t0 })
           return out
         } catch (err: any) {
-          this.addSpan({ type: 'TOOL', name: toolName, input: args, status: 'ERROR', status_message: String(err), latency_ms: Date.now() - t0 })
+          this.addSpan({ type: 'TOOL', name: toolName, input: args, status: 'ERROR', status_message: String(err), attributes: { 'doraeval.error': errorInfo(err) }, latency_ms: Date.now() - t0 })
           throw err
         }
       },
-      async flush(output: unknown, status: 'OK' | 'ERROR' = 'OK') {
+      async flush(output: unknown, status: 'OK' | 'ERROR' = 'OK', error?: unknown) {
         const totalMs = Date.now() - startedAt
         const root: SpanInput = {
           id: rootId,
@@ -178,12 +186,13 @@ export class DoraEvalClient {
           input: toText(input),
           output: toText(output),
           status,
+          attributes: error ? { 'doraeval.error': errorInfo(error) } : undefined,
           latency_ms: totalMs,
         }
         const res = await fetch(client.url('/api/v1/ingest/batch'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...client.headers },
-          body: JSON.stringify({
+          body: JSON.stringify(redact({
             traces: [
               {
                 id: traceId,
@@ -195,10 +204,14 @@ export class DoraEvalClient {
                 output: toText(output),
                 status,
                 tags: opts?.tags || [],
+                metadata: opts?.metadata || {},
+                started_at: new Date(startedAt).toISOString(),
+                ended_at: new Date().toISOString(),
+                total_latency_ms: totalMs,
                 observations: [root, ...spans],
               },
             ],
-          }),
+          })),
         })
         if (!res.ok) throw new Error(`DoraEval trace upload failed: ${res.status}`)
         return res.json()

@@ -57,6 +57,7 @@ func (s *Server) Router() *gin.Engine {
 		api.GET("/traces", s.handleListTraces)
 		api.GET("/traces/:id", s.handleGetTrace)
 		api.GET("/traces/:id/graph", s.handleGetTraceGraph)
+		api.GET("/traces/:id/logs", s.handleGetTraceLogs)
 		api.POST("/traces/:id/promote", s.handlePromoteTrace)
 		api.POST("/traces/:id/evaluate", s.handleEvaluateTrace)
 
@@ -218,6 +219,7 @@ func (s *Server) handleListProjects(c *gin.Context) {
 // --- Ingestion ---
 
 func (s *Server) handleOTLPIngest(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<20)
 	var req ingestion.OTLPTraceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid OTLP JSON payload: " + err.Error()})
@@ -231,22 +233,41 @@ func (s *Server) handleOTLPIngest(c *gin.Context) {
 	}
 	var onlineScores int
 	for i := range traces {
-		_ = s.repo.SaveTrace(c.Request.Context(), &traces[i])
+		signature := traceSignature(traces[i], obsByTrace[traces[i].ID])
+		if s.isDuplicateTrace(c.Request.Context(), &traces[i], signature) {
+			continue
+		}
+		if err := s.repo.SaveTrace(c.Request.Context(), &traces[i]); err != nil {
+			c.JSON(500, gin.H{"error": "trace storage failed"})
+			return
+		}
 		tObs := obsByTrace[traces[i].ID]
-		_ = s.repo.SaveObservations(c.Request.Context(), tObs)
+		if err := s.repo.SaveObservations(c.Request.Context(), tObs); err != nil {
+			c.JSON(500, gin.H{"error": "span storage failed"})
+			return
+		}
+		if traces[i].Metadata == nil {
+			traces[i].Metadata = map[string]any{}
+		}
+		traces[i].Metadata["ingest.signature"] = signature
+		if err := s.repo.SaveTrace(c.Request.Context(), &traces[i]); err != nil {
+			c.JSON(500, gin.H{"error": "trace completion storage failed"})
+			return
+		}
 		scs := s.expRunner.ApplyOnlineEvalRules(c.Request.Context(), &traces[i], tObs)
 		onlineScores += len(scs)
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"status":               "accepted",
-		"ingested_traces":      len(traces),
-		"ingested_spans":       len(obs),
-		"online_eval_scores":   onlineScores,
-		"partialSuccess":       map[string]any{},
+		"status":             "accepted",
+		"ingested_traces":    len(traces),
+		"ingested_spans":     len(obs),
+		"online_eval_scores": onlineScores,
+		"partialSuccess":     map[string]any{},
 	})
 }
 
 func (s *Server) handleBatchIngest(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<20)
 	var req struct {
 		Traces []domain.Trace `json:"traces"`
 	}
@@ -259,6 +280,14 @@ func (s *Server) handleBatchIngest(c *gin.Context) {
 	ingestedIDs := []string{}
 	for i := range req.Traces {
 		tr := &req.Traces[i]
+		signature := traceSignature(*tr, tr.Observations)
+		if tr.ProjectID == "" {
+			tr.ProjectID = pid
+		}
+		if s.isDuplicateTrace(c.Request.Context(), tr, signature) {
+			ingestedIDs = append(ingestedIDs, tr.ID)
+			continue
+		}
 		if tr.ID == "" {
 			tr.ID = "tr_" + uuid.NewString()[:10]
 		}
@@ -317,8 +346,36 @@ func (s *Server) handleBatchIngest(c *gin.Context) {
 		hasLoop, _ := ingestion.DetectLoop(tr.Observations)
 		tr.HasLoop = hasLoop
 
-		_ = s.repo.SaveTrace(c.Request.Context(), tr)
-		_ = s.repo.SaveObservations(c.Request.Context(), tr.Observations)
+		tr.Input = ingestion.RedactText(tr.Input)
+		tr.Output = ingestion.RedactText(tr.Output)
+		if tr.Metadata != nil {
+			tr.Metadata = ingestion.Redact(tr.Metadata).(map[string]any)
+		}
+		for j := range tr.Observations {
+			o := &tr.Observations[j]
+			o.Input = ingestion.RedactText(o.Input)
+			o.Output = ingestion.RedactText(o.Output)
+			o.StatusMessage = ingestion.RedactText(o.StatusMessage)
+			if o.Attributes != nil {
+				o.Attributes = ingestion.Redact(o.Attributes).(map[string]any)
+			}
+		}
+		if err := s.repo.SaveTrace(c.Request.Context(), tr); err != nil {
+			c.JSON(500, gin.H{"error": "trace storage failed"})
+			return
+		}
+		if err := s.repo.SaveObservations(c.Request.Context(), tr.Observations); err != nil {
+			c.JSON(500, gin.H{"error": "span storage failed"})
+			return
+		}
+		if tr.Metadata == nil {
+			tr.Metadata = map[string]any{}
+		}
+		tr.Metadata["ingest.signature"] = signature
+		if err := s.repo.SaveTrace(c.Request.Context(), tr); err != nil {
+			c.JSON(500, gin.H{"error": "trace completion storage failed"})
+			return
+		}
 		_ = s.expRunner.ApplyOnlineEvalRules(c.Request.Context(), tr, tr.Observations)
 		ingestedIDs = append(ingestedIDs, tr.ID)
 	}
@@ -331,7 +388,8 @@ func (s *Server) handleListTraces(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	f := domain.TraceFilter{
-		ProjectID:    s.projectID(c),
+		ProjectID: s.projectID(c),
+		SessionID: c.Query("session_id"), TurnID: c.Query("turn_id"),
 		Search:       c.Query("search"),
 		Status:       c.Query("status"),
 		AgentVersion: c.Query("agent_version"),
@@ -360,7 +418,11 @@ func (s *Server) handleGetTrace(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
 		return
 	}
-	c.JSON(http.StatusOK, tr)
+	if tr.ProjectID != s.projectID(c) {
+		c.JSON(404, gin.H{"error": "trace not found"})
+		return
+	}
+	c.JSON(http.StatusOK, ingestion.Redact(tr))
 }
 
 func (s *Server) handleGetTraceGraph(c *gin.Context) {
@@ -1184,12 +1246,12 @@ func (s *Server) handleSubmitAnnotationTask(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Status            string             `json:"status"` // COMPLETED | SKIPPED
-		RubricScores      map[string]float64 `json:"rubric_scores"`
-		Passed            bool               `json:"passed"`
-		CorrectedOutput   string             `json:"corrected_output"`
-		Notes             string             `json:"notes"`
-		PromoteDatasetID  string             `json:"promote_dataset_id"`
+		Status           string             `json:"status"` // COMPLETED | SKIPPED
+		RubricScores     map[string]float64 `json:"rubric_scores"`
+		Passed           bool               `json:"passed"`
+		CorrectedOutput  string             `json:"corrected_output"`
+		Notes            string             `json:"notes"`
+		PromoteDatasetID string             `json:"promote_dataset_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

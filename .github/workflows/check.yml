@@ -1,0 +1,31 @@
+name: Verify platform and SDKs
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: 1.27.4
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22.22.0
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: go -C backend test -race ./...
+      - run: go -C backend vet ./...
+      - run: go -C sdk/go test -race ./...
+      - run: go -C sdk/go vet ./...
+      - run: PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+      - run: node --experimental-strip-types --test sdk/typescript/test/*.test.mjs
+      - run: npm --prefix frontend ci
+      - run: frontend/node_modules/.bin/tsc --noEmit --target ES2022 --module NodeNext --allowImportingTsExtensions --lib ES2022,DOM --strict sdk/typescript/src/index.ts
+      - run: npm --prefix frontend run build

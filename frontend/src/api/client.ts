@@ -51,6 +51,7 @@ export const api = {
   listTraces: (params?: Record<string, any>) =>
     http.get<{ items: Trace[]; total: number }>('/traces', { params }).then((r) => r.data),
   getTrace: (id: string) => http.get<Trace>(`/traces/${id}`).then((r) => r.data),
+  getTraceLogs: (id: string) => http.get<{ trace: Trace; entries: import('./types').Observation[] }>(`/traces/${id}/logs`).then(r => r.data),
   getTraceGraph: (id: string) => http.get<TraceGraph>(`/traces/${id}/graph`).then((r) => r.data),
   promoteTrace: (id: string, payload: { target: 'dataset' | 'annotation_queue'; dataset_id?: string; queue_id?: string; expected_output?: string }) =>
     http.post(`/traces/${id}/promote`, payload).then((r) => r.data),

@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import type { Dataset, Evaluator, JudgeSettings, Observation, Trace, TraceGraph } from '../api/types'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
 import TraceDagGraph from '../components/TraceDagGraph.vue'
+import TraceCallLogs from '../components/TraceCallLogs.vue'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 import { useMascotStore } from '../stores/mascot'
 
@@ -185,6 +186,8 @@ async function submitQuickHumanScore() {
     <div v-if="toastMsg" class="pixel-card-sm p-3 bg-[#DCFCE7] text-doraGreen font-bold text-xs">
       ✓ {{ toastMsg }}
     </div>
+
+    <TraceCallLogs :trace-id="trace.id" :selected-id="selectedObs?.id" @select="onSelectNode" />
 
     <!-- View Mode Toggle -->
     <div class="flex items-center gap-2">

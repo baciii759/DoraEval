@@ -7,6 +7,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Callable
 
 from .models import SpanRecord, TraceRecord
+from .diagnostics import redact, error_info
 
 if TYPE_CHECKING:
     from .client import DoraEvalClient
@@ -59,6 +60,20 @@ class SpanContext:
         self.record.attributes[key] = value
         return self
 
+    def set_request(self, value: Any) -> "SpanContext":
+        self.record.attributes["doraeval.call.request"] = redact(value)
+        return self
+
+    def set_response(self, value: Any) -> "SpanContext":
+        self.record.attributes["doraeval.call.response"] = redact(value)
+        return self
+
+    def record_exception(self, error: BaseException) -> "SpanContext":
+        self.record.attributes["doraeval.error"] = error_info(error)
+        self.record.status = "ERROR"
+        self.record.status_message = str(error)
+        return self
+
     def set_error(self, message: str) -> "SpanContext":
         self.record.status = "ERROR"
         self.record.status_message = message
@@ -73,6 +88,7 @@ class SpanContext:
         if exc_val is not None:
             self.record.status = "ERROR"
             self.record.status_message = str(exc_val)
+            self.record.attributes["doraeval.error"] = error_info(exc_val)
         self._trace_ctx._pop_span()
         self._trace_ctx.record.spans.append(self.record)
 
@@ -214,7 +230,7 @@ class TraceContext:
             output=self.record.output,
             status=self.record.status,
             status_message=str(exc_val) if exc_val else "",
-            attributes={"session.id": self.record.session_id, "user.id": self.record.user_id},
+            attributes={"session.id": self.record.session_id, "user.id": self.record.user_id, **self.record.metadata, **({"doraeval.error": error_info(exc_val)} if exc_val else {})},
         )
         self.record.spans.insert(0, root)
         self._pop_span()
