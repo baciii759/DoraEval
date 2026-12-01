@@ -86,6 +86,8 @@ export const api = {
   listDatasetItems: (id: string) => http.get<{ items: DatasetItem[] }>(`/datasets/${id}/items`).then((r) => r.data.items),
   createDatasetItem: (id: string, payload: Partial<DatasetItem>) =>
     http.post<DatasetItem>(`/datasets/${id}/items`, payload).then((r) => r.data),
+  updateDatasetItem: (dsId: string, itemId: string, payload: Partial<DatasetItem>) =>
+    http.put<DatasetItem>(`/datasets/${dsId}/items/${itemId}`, payload).then((r) => r.data),
   deleteDatasetItem: (dsId: string, itemId: string) =>
     http.delete(`/datasets/${dsId}/items/${itemId}`).then((r) => r.data),
   importDatasetJSONL: (id: string, jsonl: string) =>
@@ -113,6 +115,7 @@ export const api = {
   deleteExperiment: (id: string) => http.delete(`/experiments/${id}`).then((r) => r.data),
   runExperiment: (id: string) => http.post(`/experiments/${id}/run`).then((r) => r.data),
   listExperimentRuns: (id: string) => http.get<{ items: ExperimentRun[] }>(`/experiments/${id}/runs`).then((r) => r.data.items),
+  experimentSnapshot: (id: string) => http.get<Record<string, unknown>>(`/experiments/${id}/snapshot`).then(r => r.data),
   compareExperiments: (baseId: string, candId: string) =>
     http.get<ExperimentCompareResult>(`/experiments/compare?ids=${encodeURIComponent(baseId)},${encodeURIComponent(candId)}`).then((r) => r.data),
   gateCheck: (id: string, rules?: GateRule[]) =>
@@ -132,7 +135,7 @@ export const api = {
   // Scores & Annotations
   listScores: (params?: Record<string, any>) =>
     http
-      .get<{ items: ScoreLogItem[]; total: number; pass_count: number; fail_count: number; human_count: number }>('/scores', { params })
+      .get<{ items: ScoreLogItem[]; total: number; pass_count: number; fail_count: number; unknown_count?: number; error_count?: number; human_count: number }>('/scores', { params })
       .then((r) => r.data),
   createScore: (payload: Partial<Score>) => http.post<Score>('/scores', payload).then((r) => r.data),
   listAnnotationQueues: () => http.get<{ items: AnnotationQueue[] }>('/annotation-queues').then((r) => r.data.items),

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strings"
 
 	"agenteval-platform/internal/domain"
 	"agenteval-platform/internal/evaluator"
@@ -21,26 +22,19 @@ func (s *Server) handleEvaluatorCalibration(c *gin.Context) {
 		return
 	}
 
-	humanByTrace := map[string]domain.Score{}
-	judgeByTrace := map[string]domain.Score{}
-	for _, sc := range scores {
-		if sc.Name != ev.MetricKey {
-			continue
-		}
-		if sc.Source == "HUMAN" {
-			humanByTrace[sc.TraceID] = sc
-		} else {
-			if _, ok := judgeByTrace[sc.TraceID]; !ok {
-				judgeByTrace[sc.TraceID] = sc
-			}
-		}
+	judgeConfig, err := s.repo.GetJudgeSettings(c.Request.Context())
+	if err != nil && strings.EqualFold(ev.Type, "LLM_JUDGE") {
+		c.JSON(500, gin.H{"error": "无法读取裁判配置"})
+		return
 	}
+	version := domain.EvalVersion(ev, judgeConfig)
+	humanByTrace, judgeByTrace := calibrationPairs(scores, ev.ID, version)
 
 	var matrix domain.ConfusionMatrix
 	disagreements := []domain.DisagreementCase{}
 	for tid, hSc := range humanByTrace {
 		jSc, ok := judgeByTrace[tid]
-		if !ok {
+		if !ok || !hSc.Valid() || !jSc.Valid() {
 			continue
 		}
 		switch {
@@ -77,16 +71,16 @@ func (s *Server) handleEvaluatorCalibration(c *gin.Context) {
 		agreeRate = evaluator.Round4(float64(matrix.TruePositive+matrix.TrueNegative) / float64(total))
 	}
 	kappa := evaluator.CohensKappa(matrix.TruePositive, matrix.TrueNegative, matrix.FalsePositive, matrix.FalseNegative)
-	status := "INSUFFICIENT_DATA"
-	if total >= 3 {
-		if kappa >= 0.75 || agreeRate >= 0.85 {
-			status = "CALIBRATED"
-		} else {
-			status = "NEEDS_TUNING"
-		}
-	}
-
-	c.JSON(http.StatusOK, domain.CalibrationReport{
+	positives := matrix.TruePositive + matrix.FalseNegative
+	negatives := matrix.TrueNegative + matrix.FalsePositive
+	status := calibrationStatus(positives, negatives, kappa, agreeRate)
+	c.JSON(http.StatusOK, struct {
+		domain.CalibrationReport
+		EvaluatorVersion string `json:"evaluator_version"`
+		PositiveCount    int    `json:"positive_count"`
+		NegativeCount    int    `json:"negative_count"`
+		MinimumPerClass  int    `json:"minimum_per_class"`
+	}{EvaluatorVersion: version, PositiveCount: positives, NegativeCount: negatives, MinimumPerClass: minCalibrationPerClass, CalibrationReport: domain.CalibrationReport{
 		EvaluatorID:   ev.ID,
 		EvaluatorName: ev.Name,
 		MetricKey:     ev.MetricKey,
@@ -96,7 +90,39 @@ func (s *Server) handleEvaluatorCalibration(c *gin.Context) {
 		Status:        status,
 		Matrix:        matrix,
 		Disagreements: disagreements,
-	})
+	}})
+}
+
+const minCalibrationPerClass = 10
+
+func calibrationStatus(positive, negative int, kappa, agreement float64) string {
+	if positive < minCalibrationPerClass || negative < minCalibrationPerClass {
+		return "INSUFFICIENT_DATA"
+	}
+	if kappa >= 0.75 && agreement >= 0.85 {
+		return "CALIBRATED"
+	}
+	return "NEEDS_TUNING"
+}
+
+// A trace can be rated several times. Pair the most recent reference and the
+// most recent judgement of this exact evaluator revision, even if unknown.
+func calibrationPairs(scores []domain.Score, id, version string) (map[string]domain.Score, map[string]domain.Score) {
+	human, judge := map[string]domain.Score{}, map[string]domain.Score{}
+	for _, score := range scores {
+		if score.TraceID == "" || score.EvaluatorID != id || score.EvaluatorVersion != version {
+			continue
+		}
+		dest := judge
+		if score.Source == "HUMAN" {
+			dest = human
+		}
+		old, exists := dest[score.TraceID]
+		if !exists || score.CreatedAt.After(old.CreatedAt) || score.CreatedAt.Equal(old.CreatedAt) && score.ID > old.ID {
+			dest[score.TraceID] = score
+		}
+	}
+	return human, judge
 }
 
 func (s *Server) handleAnalyticsOverview(c *gin.Context) {
@@ -153,7 +179,7 @@ func (s *Server) handleAnalyticsOverview(c *gin.Context) {
 		ag.costSum += tr.TotalCostUSD
 
 		for _, sc := range tr.Scores {
-			if sc.Source == "HUMAN" {
+			if sc.Source == "HUMAN" || !sc.Valid() {
 				continue
 			}
 			metricSums[sc.Name] += sc.ValueNumeric
@@ -273,7 +299,7 @@ func (s *Server) handleAnalyticsTrends(c *gin.Context) {
 		ag.latSum += float64(tr.TotalLatencyMs)
 		ag.costSum += tr.TotalCostUSD
 		for _, sc := range tr.Scores {
-			if sc.Name == "task_completion" && sc.Source != "HUMAN" {
+			if sc.Name == "task_completion" && sc.Source != "HUMAN" && sc.Valid() {
 				ag.qSum += sc.ValueNumeric
 				ag.qCnt++
 			}
@@ -325,10 +351,10 @@ func (s *Server) handleAnalyticsPareto(c *gin.Context) {
 func (s *Server) handleAnalyticsFailureModes(c *gin.Context) {
 	traces, _, _ := s.repo.ListTraces(c.Request.Context(), domain.TraceFilter{ProjectID: s.projectID(c), Limit: 500})
 	counts := map[string]int{
-		"tool_loop":       0,
-		"hallucination":   0,
-		"tool_error":      0,
-		"policy_conflict": 0,
+		"tool_loop":        0,
+		"hallucination":    0,
+		"tool_error":       0,
+		"policy_conflict":  0,
 		"step_inefficient": 0,
 	}
 	totalFails := 0
@@ -341,7 +367,7 @@ func (s *Server) handleAnalyticsFailureModes(c *gin.Context) {
 			totalFails++
 		}
 		for _, sc := range tr.Scores {
-			if sc.Passed || sc.Source == "HUMAN" {
+			if sc.Passed || sc.Source == "HUMAN" || !sc.Valid() {
 				continue
 			}
 			switch sc.Name {

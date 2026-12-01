@@ -1,4 +1,6 @@
 export interface Score {
+  outcome?: string
+  evaluator_version?: string
   id: string
   project_id: string
   trace_id: string
@@ -117,7 +119,30 @@ export interface Dataset {
   updated_at: string
 }
 
+export interface CaseSpec {
+  turns?: string[]
+  calls?: { name: string; turn?: number; arguments?: Record<string, unknown>; result?: Record<string, unknown>; status?: string }[]
+  ordered?: boolean
+  budget?: {tokens?: number; duration_ms?: number}
+  should_trigger?: boolean
+  expected_changes?: {action: 'new' | 'existing'; target_id: string; topic: string}[]
+  review?: 'pending' | 'approved'
+}
+
+export type ExperimentMode = 'execute' | 'replay' | 'skill_pair'
+
+export interface SkillReport {
+  planned_pairs: number; valid_pairs: number; pair_coverage: number | null
+  trigger_known: number; trigger_unknown: number
+  tp: number; fp: number; fn: number; tn: number
+  accuracy: number | null; precision: number | null; recall: number | null; f1: number | null; false_positive_rate: number | null
+  baseline_pass_rate: number | null; candidate_pass_rate: number | null; pass_rate_delta: number | null
+  improvements: number; regressions: number
+  token_pairs: number; latency_pairs: number; mean_token_delta: number | null; mean_latency_delta_ms: number | null
+}
+
 export interface DatasetItem {
+  spec?: CaseSpec
   id: string
   dataset_id: string
   input: string
@@ -156,6 +181,10 @@ export interface AgentTarget {
 }
 
 export interface ExperimentSummary {
+  coverage?: number; effective_pass_rate?: number
+  complete_groups?: number; latency_samples?: number; cost_samples?: number
+  valid_runs?: number; unknown_runs?: number; error_runs?: number
+  skill_report?: SkillReport
   pass_at_1: number
   pass_at_k: number
   pass_power_k: number
@@ -172,6 +201,7 @@ export interface ExperimentSummary {
 }
 
 export interface Experiment {
+  snapshot_hash?: string
   id: string
   project_id: string
   name: string
@@ -193,6 +223,8 @@ export interface Experiment {
 }
 
 export interface ExperimentRun {
+  arm?: string
+  skill_evidence?: {should_trigger?: boolean | null; triggered?: boolean | null; tokens_measured: boolean; latency_measured: boolean; cost_measured?: boolean}
   id: string
   experiment_id: string
   dataset_item_id: string
@@ -215,14 +247,14 @@ export interface MetricDelta {
   baseline: number
   candidate: number
   delta: number
-  status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED'
+  status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED' | 'ADDED' | 'REMOVED' | 'INCOMPLETE' | 'CHANGED'
 }
 
 export interface ItemDiff {
   dataset_item_id: string
   input_preview: string
   expected_output: string
-  diff_status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED'
+  diff_status: 'IMPROVED' | 'REGRESSED' | 'UNCHANGED' | 'ADDED' | 'REMOVED' | 'INCOMPLETE' | 'CHANGED'
   baseline_passed: boolean
   candidate_passed: boolean
   baseline_output: string
@@ -259,10 +291,14 @@ export interface GateCheckResult {
   experiment_id: string
   passed: boolean
   summary: string
-  results: { rule: GateRule; actual: number; passed: boolean }[]
+  results: { rule: GateRule; actual: number | null; passed: boolean; reason?: string }[]
 }
 
 export interface CalibrationReport {
+  evaluator_version?: string
+  positive_count?: number
+  negative_count?: number
+  minimum_per_class?: number
   evaluator_id: string
   evaluator_name: string
   metric_key: string

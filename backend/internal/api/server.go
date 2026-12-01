@@ -78,6 +78,7 @@ func (s *Server) Router() *gin.Engine {
 		api.DELETE("/datasets/:id", s.handleDeleteDataset)
 		api.GET("/datasets/:id/items", s.handleListDatasetItems)
 		api.POST("/datasets/:id/items", s.handleCreateDatasetItem)
+		api.PUT("/datasets/:id/items/:itemId", s.handleReviewCase)
 		api.DELETE("/datasets/:id/items/:itemId", s.handleDeleteDatasetItem)
 		api.POST("/datasets/:id/import", s.handleImportDatasetItems)
 
@@ -103,6 +104,7 @@ func (s *Server) Router() *gin.Engine {
 		api.DELETE("/experiments/:id", s.handleDeleteExperiment)
 		api.POST("/experiments/:id/run", s.handleRunExperiment)
 		api.GET("/experiments/:id/stream", s.handleStreamExperiment)
+		api.GET("/experiments/:id/snapshot", s.handleExperimentSnapshot)
 		api.GET("/experiments/:id/runs", s.handleListExperimentRuns)
 		api.POST("/experiments/:id/gate-check", s.handleGateCheck)
 
@@ -495,17 +497,17 @@ func (s *Server) handlePromoteTrace(c *gin.Context) {
 			tools = append(tools, o.Name)
 		}
 	}
-	expOut := req.ExpectedOutput
-	if expOut == "" {
-		expOut = tr.Output
+	review := "pending"
+	if strings.TrimSpace(req.ExpectedOutput) != "" {
+		review = "approved"
 	}
 	item := domain.DatasetItem{
-		ID:                 "item_" + uuid.NewString()[:8],
-		DatasetID:          dsID,
-		Input:              tr.Input,
-		ExpectedOutput:     expOut,
-		ExpectedTrajectory: tools,
-		Metadata:           map[string]any{"promoted_from_agent": tr.AgentVersion, "had_loop": tr.HasLoop},
+		ID:             "item_" + uuid.NewString()[:8],
+		DatasetID:      dsID,
+		Input:          tr.Input,
+		ExpectedOutput: req.ExpectedOutput, Spec: domain.CaseSpec{Review: review},
+		ExpectedTrajectory: nil,
+		Metadata:           map[string]any{"promoted_from_agent": tr.AgentVersion, "had_loop": tr.HasLoop, "observed_tools": tools},
 		SourceTraceID:      tr.ID,
 		CreatedAt:          time.Now().UTC(),
 	}
@@ -523,9 +525,10 @@ func (s *Server) handleEvaluateTrace(c *gin.Context) {
 		return
 	}
 	var req struct {
-		EvaluatorIDs       []string `json:"evaluator_ids"`
-		ExpectedOutput     string   `json:"expected_output"`
-		ExpectedTrajectory []string `json:"expected_trajectory"`
+		Spec               domain.CaseSpec `json:"spec"`
+		EvaluatorIDs       []string        `json:"evaluator_ids"`
+		ExpectedOutput     string          `json:"expected_output"`
+		ExpectedTrajectory []string        `json:"expected_trajectory"`
 	}
 	_ = c.ShouldBindJSON(&req)
 
@@ -555,7 +558,7 @@ func (s *Server) handleEvaluateTrace(c *gin.Context) {
 			Input:              tr.Input,
 			ActualOutput:       tr.Output,
 			ExpectedOutput:     req.ExpectedOutput,
-			ExpectedTrajectory: req.ExpectedTrajectory,
+			ExpectedTrajectory: req.ExpectedTrajectory, Spec: req.Spec,
 		}, judgeCfg)
 		_ = s.repo.SaveScore(c.Request.Context(), &sc)
 		created = append(created, sc)
@@ -681,9 +684,11 @@ func (s *Server) handleCreateDatasetItem(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if item.ID == "" {
-		item.ID = "item_" + uuid.NewString()[:8]
+	if err := item.Spec.Check(); err != nil || strings.TrimSpace(item.Input) == "" {
+		c.JSON(400, gin.H{"error": "无效的测评样本或断言"})
+		return
 	}
+	item.ID = "item_" + uuid.NewString()[:8]
 	item.DatasetID = c.Param("id")
 	item.CreatedAt = time.Now().UTC()
 	if err := s.repo.CreateDatasetItem(c.Request.Context(), &item); err != nil {
@@ -721,7 +726,7 @@ func (s *Server) handleImportDatasetItems(c *gin.Context) {
 		if err := json.Unmarshal([]byte(line), &item); err != nil {
 			continue
 		}
-		if item.Input == "" {
+		if item.Input == "" || item.Spec.Check() != nil {
 			continue
 		}
 		item.ID = "item_" + uuid.NewString()[:8]
@@ -803,32 +808,52 @@ func (s *Server) handleEvaluatorDryRun(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Input              string   `json:"input"`
-		ActualOutput       string   `json:"actual_output"`
-		ExpectedOutput     string   `json:"expected_output"`
-		ExpectedTrajectory []string `json:"expected_trajectory"`
-		ActualTools        []string `json:"actual_tools"`
+		Input              string               `json:"input"`
+		ActualOutput       string               `json:"actual_output"`
+		ExpectedOutput     string               `json:"expected_output"`
+		ExpectedTrajectory []string             `json:"expected_trajectory"`
+		Spec               domain.CaseSpec      `json:"spec"`
+		ActualObservations []domain.Observation `json:"observations"`
+		TotalTokens        *int                 `json:"total_tokens"`
+		Duration           *int64               `json:"duration_ms"`
+		PreviewUnchanged   *bool                `json:"preview_unchanged"`
+		ActualTools        []string             `json:"actual_tools"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	var obs []domain.Observation
+	obs := req.ActualObservations
 	for i, tn := range req.ActualTools {
 		obs = append(obs, domain.Observation{
-			ID: fmt.Sprintf("dry_%d", i), Type: "TOOL", Name: tn, Status: "OK",
-			Input: `{"dry_run": true}`, Output: req.ExpectedOutput,
+			ID: fmt.Sprintf("dry_%d", i), Type: "TOOL", Name: tn, Status: "UNKNOWN",
 		})
+	}
+	if err := req.Spec.Check(); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	tr := domain.Trace{Status: "OK", Metadata: map[string]any{"tools_measured": req.ActualTools != nil || req.ActualObservations != nil}, Observations: obs, Input: req.Input, Output: req.ActualOutput}
+	if req.TotalTokens != nil {
+		tr.TotalTokens = *req.TotalTokens
+		tr.Metadata["tokens_measured"] = true
+	}
+	if req.Duration != nil {
+		tr.TotalLatencyMs = *req.Duration
+		tr.Metadata["latency_measured"] = true
+	}
+	if req.PreviewUnchanged != nil {
+		tr.Metadata["preview_unchanged"] = *req.PreviewUnchanged
 	}
 	judgeCfg, _ := s.repo.GetJudgeSettings(c.Request.Context())
 	sc := s.engine.Evaluate(c.Request.Context(), ev, evaluator.EvalInput{
-		ProjectID:          ev.ProjectID,
+		ProjectID: ev.ProjectID, Trace: &tr,
 		Observations:       obs,
 		Input:              req.Input,
 		ActualOutput:       req.ActualOutput,
 		ExpectedOutput:     req.ExpectedOutput,
 		ExpectedTrajectory: req.ExpectedTrajectory,
-		Source:             "DRY_RUN",
+		Source:             "DRY_RUN", Spec: req.Spec,
 	}, judgeCfg)
 	c.JSON(http.StatusOK, sc)
 }
@@ -907,26 +932,19 @@ func (s *Server) handleListExperiments(c *gin.Context) {
 
 func (s *Server) handleCreateExperiment(c *gin.Context) {
 	var req struct {
-		Name          string   `json:"name"`
-		Description   string   `json:"description"`
-		DatasetID     string   `json:"dataset_id"`
-		TargetID      string   `json:"target_id"`
-		EvaluatorIDs  []string `json:"evaluator_ids"`
-		TrialsPerItem int      `json:"trials_per_item"`
-		AutoRun       bool     `json:"auto_run"`
+		Mode          string            `json:"mode"`
+		SkillID       string            `json:"skill_id"`
+		Policy        domain.EvalPolicy `json:"policy"`
+		Name          string            `json:"name"`
+		Description   string            `json:"description"`
+		DatasetID     string            `json:"dataset_id"`
+		TargetID      string            `json:"target_id"`
+		EvaluatorIDs  []string          `json:"evaluator_ids"`
+		TrialsPerItem int               `json:"trials_per_item"`
+		AutoRun       bool              `json:"auto_run"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	ds, err := s.repo.GetDataset(c.Request.Context(), req.DatasetID)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "dataset not found"})
-		return
-	}
-	tgt, err := s.repo.GetTarget(c.Request.Context(), req.TargetID)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "target not found"})
 		return
 	}
 	trials := req.TrialsPerItem
@@ -937,21 +955,21 @@ func (s *Server) handleCreateExperiment(c *gin.Context) {
 		trials = 5
 	}
 	exp := domain.Experiment{
-		ID:            "exp_" + uuid.NewString()[:8],
-		ProjectID:     s.projectID(c),
-		Name:          req.Name,
-		Description:   req.Description,
-		DatasetID:     ds.ID,
-		DatasetName:   ds.Name,
-		TargetID:      tgt.ID,
-		TargetName:    tgt.Name,
-		PromptVersion: tgt.PromptVersion,
+		ID:          "exp_" + uuid.NewString()[:8],
+		ProjectID:   s.projectID(c),
+		Name:        req.Name,
+		Description: req.Description,
+		DatasetID:   req.DatasetID, TargetID: req.TargetID,
 		EvaluatorIDs:  req.EvaluatorIDs,
 		TrialsPerItem: trials,
 		Concurrency:   4,
 		Status:        "PENDING",
-		TotalRuns:     ds.ItemCount * trials,
-		CreatedAt:     time.Now().UTC(),
+
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := s.expRunner.Freeze(c.Request.Context(), &exp, req.Mode, req.SkillID, req.Policy); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
 	}
 	if err := s.repo.CreateExperiment(c.Request.Context(), &exp); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -1075,7 +1093,11 @@ func (s *Server) handleGateCheck(c *gin.Context) {
 	var req struct {
 		Rules []domain.GateRule `json:"rules"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.Rules) == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+		c.JSON(400, gin.H{"error": "门禁规则格式无效"})
+		return
+	}
+	if len(req.Rules) == 0 {
 		req.Rules = []domain.GateRule{
 			{Metric: "pass_at_1", Operator: ">=", Value: 0.80},
 			{Metric: "pass_power_k", Operator: ">=", Value: 0.65},
@@ -1113,6 +1135,7 @@ func (s *Server) handleListScores(c *gin.Context) {
 		AgentVersion string `json:"agent_version"`
 	}
 	items := []scoreLogItem{}
+	unknownCount, errorCount := 0, 0
 	passCount := 0
 	failCount := 0
 	humanCount := 0
@@ -1127,7 +1150,7 @@ func (s *Server) handleListScores(c *gin.Context) {
 		if passedFilter == "true" && !sc.Passed {
 			continue
 		}
-		if passedFilter == "false" && sc.Passed {
+		if passedFilter == "false" && sc.EffectiveOutcome() != "FAIL" {
 			continue
 		}
 
@@ -1153,10 +1176,15 @@ func (s *Server) handleListScores(c *gin.Context) {
 			}
 		}
 
-		if sc.Passed {
+		switch sc.EffectiveOutcome() {
+		case "PASS":
 			passCount++
-		} else {
+		case "FAIL":
 			failCount++
+		case "UNKNOWN":
+			unknownCount++
+		default:
+			errorCount++
 		}
 		if sc.Source == "HUMAN" {
 			humanCount++
@@ -1167,8 +1195,8 @@ func (s *Server) handleListScores(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"items":       items,
-		"total":       passCount + failCount,
+		"items": items,
+		"total": passCount + failCount + unknownCount + errorCount, "unknown_count": unknownCount, "error_count": errorCount,
 		"pass_count":  passCount,
 		"fail_count":  failCount,
 		"human_count": humanCount,
@@ -1190,6 +1218,9 @@ func (s *Server) handleCreateScore(c *gin.Context) {
 	}
 	if sc.Source == "" {
 		sc.Source = "HUMAN"
+	}
+	if sc.Source == "HUMAN" {
+		s.bindHumanScore(c.Request.Context(), &sc)
 	}
 	sc.CreatedAt = time.Now().UTC()
 	if err := s.repo.SaveScore(c.Request.Context(), &sc); err != nil {
@@ -1286,19 +1317,21 @@ func (s *Server) handleSubmitAnnotationTask(c *gin.Context) {
 	if task.Status == "COMPLETED" {
 		pid := s.projectID(c)
 		for metricKey, val := range req.RubricScores {
-			_ = s.repo.SaveScore(c.Request.Context(), &domain.Score{
+			sc := domain.Score{
 				ID:           "sc_h_" + uuid.NewString()[:8],
 				ProjectID:    pid,
 				TraceID:      task.TraceID,
 				Name:         metricKey,
 				DataType:     "NUMERIC",
 				ValueNumeric: val,
-				Passed:       val >= 0.7 || req.Passed,
+				Passed:       val >= 0.7,
 				Reasoning:    req.Notes,
 				Source:       "HUMAN",
 				Author:       "human_reviewer",
 				CreatedAt:    now,
-			})
+			}
+			s.bindHumanScore(c.Request.Context(), &sc)
+			_ = s.repo.SaveScore(c.Request.Context(), &sc)
 		}
 		if req.PromoteDatasetID != "" {
 			if tr, err := s.repo.GetTrace(c.Request.Context(), task.TraceID); err == nil {
@@ -1309,14 +1342,21 @@ func (s *Server) handleSubmitAnnotationTask(c *gin.Context) {
 					}
 				}
 				expOut := req.CorrectedOutput
-				if expOut == "" {
-					expOut = tr.Output
+				review := "pending"
+				if expOut != "" || req.Passed {
+					review = "approved"
+					if expOut == "" {
+						expOut = tr.Output
+					}
+				}
+				if review == "pending" {
+					tools = nil
 				}
 				_ = s.repo.CreateDatasetItem(c.Request.Context(), &domain.DatasetItem{
-					ID:                 "item_" + uuid.NewString()[:8],
-					DatasetID:          req.PromoteDatasetID,
-					Input:              tr.Input,
-					ExpectedOutput:     expOut,
+					ID:             "item_" + uuid.NewString()[:8],
+					DatasetID:      req.PromoteDatasetID,
+					Input:          tr.Input,
+					ExpectedOutput: expOut, Spec: domain.CaseSpec{Review: review},
 					ExpectedTrajectory: tools,
 					Metadata:           map[string]any{"source": "annotation_queue", "notes": req.Notes},
 					SourceTraceID:      tr.ID,

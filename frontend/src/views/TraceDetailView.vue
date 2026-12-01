@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ScoreBadge from '../components/ScoreBadge.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
@@ -72,7 +73,7 @@ async function loadData() {
     selectedEvalIds.value = evs.filter((e) => e.enabled).map((e) => e.id)
   }
   if (dss.length) promoteDatasetId.value = dss[0].id
-  promoteExpected.value = tr.output
+  promoteExpected.value = ''
   if (tr.observations?.length) {
     selectedObs.value = tr.observations[0]
   }
@@ -124,7 +125,7 @@ async function promoteToDataset() {
     expected_output: promoteExpected.value,
   })
   showPromoteModal.value = false
-  toastMsg.value = '已通过任意门成功沉淀为 Golden Dataset 样本！'
+  toastMsg.value = '已保存到数据集，可在样本编辑中复核金标。'
   mascot.setState('SUCCESS', '任意门传送成功！该 Trace 与工具轨迹已存入测评集！', 3500)
   setTimeout(() => (toastMsg.value = ''), 3500)
 }
@@ -143,6 +144,7 @@ async function submitQuickHumanScore() {
   await api.createScore({
     trace_id: trace.value.id,
     name: humanMetricKey.value,
+    evaluator_id: selectedHumanEval.value?.id,
     value_numeric: humanScoreVal.value,
     passed: humanScoreVal.value >= threshold,
     reasoning: humanScoreNote.value || '人工快评打分',
@@ -366,12 +368,7 @@ async function submitQuickHumanScore() {
                   <span class="font-mono text-[10px] text-doraMuted">{{ sc.name }}</span>
                   <span class="pixel-badge bg-[#EAF6FF] text-doraBlue">{{ sc.source }}</span>
                 </div>
-                <span
-                  class="pixel-badge"
-                  :class="sc.passed ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEE2E2] text-doraRed'"
-                >
-                  {{ (sc.value_numeric * 100).toFixed(0) }}% · {{ sc.passed ? 'PASS' : 'FAIL' }}
-                </span>
+                <ScoreBadge :score="sc"/>
               </div>
               <p v-if="sc.reasoning" class="text-xs text-doraMuted mt-1.5 leading-relaxed whitespace-pre-wrap">
                 {{ sc.reasoning }}
@@ -431,7 +428,7 @@ async function submitQuickHumanScore() {
         </div>
         <div>
           <label class="block text-xs font-bold mb-1">预期输出（可修正 Bad Case 答案作为金标）</label>
-          <textarea v-model="promoteExpected" rows="3" class="pixel-textarea w-full"></textarea>
+          <textarea v-model="promoteExpected" placeholder="填写独立核验的参考答案，未确认可留空" rows="3" class="pixel-textarea w-full"></textarea>
         </div>
         <div class="flex justify-end gap-2">
           <button @click="showPromoteModal = false" class="pixel-btn text-xs">取消</button>
