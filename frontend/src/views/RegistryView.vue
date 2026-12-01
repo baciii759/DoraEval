@@ -24,6 +24,8 @@ async function copyText(txt: string, label: string) {
 // ==================== 1. System Prompts ====================
 const prompts = ref<PromptAsset[]>([])
 const activePrompt = ref<PromptAsset | null>(null)
+const promptUrl = computed(() => `${api.apiBaseUrl()}/prompts/by-slug/${activePrompt.value?.slug ?? ''}`)
+const variableCurlExample = computed(() => `curl -fsS --get '${promptUrl.value}' --data-urlencode 'var_language=英文'`)
 const showNewPrompt = ref(false)
 const newPromptForm = ref({
   name: '',
@@ -411,12 +413,12 @@ onMounted(async () => {
             <div>
               <h2 class="font-pixel text-base text-doraInk">{{ activePrompt.name }}</h2>
               <div class="text-xs font-mono text-doraMuted mt-0.5">
-                Runtime 拉取: {{ api.apiBaseUrl() }}/prompts/by-slug/{{ activePrompt.slug }}
+                Runtime 拉取: {{ promptUrl }}
               </div>
             </div>
             <div class="flex gap-2">
               <button
-                @click="copyText(`curl -s '${api.apiBaseUrl()}/prompts/by-slug/${activePrompt.slug}'`, 'Runtime 拉取命令')"
+                @click="copyText(`curl -s '${promptUrl}'`, 'Runtime 拉取命令')"
                 class="pixel-btn pixel-btn-gold text-xs"
               >
                 复制 curl 拉取
@@ -433,6 +435,16 @@ onMounted(async () => {
               </label>
               <span class="text-xs text-doraMuted">当前发布 v{{ activePrompt.active_version }} / 最新 v{{ activePrompt.latest_version }}</span>
             </div>
+            <details class="rounded border border-doraInk/20 bg-[#F8FAFC] px-3 py-2 text-sm">
+              <summary class="cursor-pointer font-bold text-doraInk">模板变量用法与 curl 示例</summary>
+              <div class="mt-3 space-y-2 leading-relaxed">
+                <p>在正文中写入占位符，例如「请用 <code v-pre>{{language}}</code> 总结这篇文档。」</p>
+                <p>发布含该变量的版本后，拉取时用 <code>var_</code> 加上变量名传值。比如 <code>var_language=英文</code> 会把 <code v-pre>{{language}}</code> 替换为「英文」。</p>
+                <pre class="whitespace-pre-wrap break-all rounded border border-doraInk/15 bg-white p-2 text-xs"><code>{{ variableCurlExample }}</code></pre>
+                <button type="button" class="pixel-btn text-xs py-1" @click="copyText(variableCurlExample, '带变量的 curl 示例')">复制带变量的 curl 示例</button>
+                <p>返回 JSON 的 <code>content</code> 字段即为渲染结果，本例为「请用英文总结这篇文档。」未传值的占位符会保留原文。</p>
+              </div>
+            </details>
             <textarea v-model="newVerContent" rows="8" class="pixel-textarea w-full font-mono text-sm"></textarea>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               <input v-model="newVerMsg" placeholder="变更说明 (Commit Message)" class="pixel-input md:col-span-2" />
