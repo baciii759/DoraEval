@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Repository abstracts dual-mode persistence (Local SQLite vs Enterprise PostgreSQL + ClickHouse).
 type Repository interface {
@@ -94,6 +97,7 @@ type Repository interface {
 
 	// Hosted MCP Servers
 	SaveMCPServer(ctx context.Context, m *MCPServer) error
+	SaveMCPProbe(ctx context.Context, m *MCPServer, previous time.Time) (bool, error)
 	DeleteMCPServer(ctx context.Context, id string) error
 	ListMCPServers(ctx context.Context, projectID string) ([]MCPServer, error)
 	GetMCPServer(ctx context.Context, id string) (*MCPServer, error)

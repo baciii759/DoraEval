@@ -1583,6 +1583,16 @@ INSERT OR REPLACE INTO mcp_servers (
 	return err
 }
 
+// Only publish a probe for the configuration that was actually checked.
+func (s *Store) SaveMCPProbe(ctx context.Context, m *domain.MCPServer, previous time.Time) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE mcp_servers SET tools_json=?,health_status=?,last_error=?,last_checked_at=?,updated_at=? WHERE id=? AND project_id=? AND updated_at=?`, marshalJSON(m.Tools, "[]"), m.HealthStatus, m.LastError, m.LastCheckedAt, m.UpdatedAt, m.ID, m.ProjectID, previous)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) DeleteMCPServer(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE id = ?`, id)
 	return err
