@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMascotStore } from '../stores/mascot'
 import EvalCatMascot from '../components/EvalCatMascot.vue'
@@ -7,6 +7,7 @@ import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 
 const route = useRoute()
 const router = useRouter()
+const isTraceList = computed(() => route.name === 'traces')
 const mascot = useMascotStore()
 
 const globalSearch = ref('')
@@ -39,7 +40,7 @@ function handleSearch() {
 </script>
 
 <template>
-  <div class="min-h-screen flex pixel-grid-bg">
+  <div class="flex pixel-grid-bg" :class="isTraceList ? 'trace-list-layout' : 'min-h-screen'">
     <!-- Left Doraemon Sky-Blue Pixel Sidebar -->
     <aside class="w-64 shrink-0 bg-[#009EE3] border-r-4 border-doraInk flex flex-col justify-between p-3.5 text-white sticky top-0 h-screen overflow-y-auto overflow-x-hidden">
       <div>
@@ -64,6 +65,8 @@ function handleSearch() {
           <button
             v-for="item in navItems"
             :key="item.path"
+            :aria-label="item.label + ' · ' + item.zh"
+            :title="item.zh"
             @click="go(item.path)"
             class="w-full flex items-center justify-between px-3 py-2 rounded border-2 transition-all text-left"
             :class="
@@ -84,7 +87,7 @@ function handleSearch() {
       </div>
 
       <!-- Bottom-Left 4D Assistant Mascot Dock -->
-      <div class="pixel-card p-2.5 text-doraInk mt-3 overflow-hidden">
+      <div class="mascot-dock pixel-card p-2.5 text-doraInk mt-3 overflow-hidden">
         <div class="flex items-center justify-between border-b-2 border-doraInk/15 pb-1 mb-1.5 gap-1">
           <span class="font-pixel text-[11px] font-bold flex items-center gap-1 min-w-0 truncate">
             <span class="w-2 h-2 bg-doraGreen inline-block border border-doraInk shrink-0"></span>
@@ -119,7 +122,7 @@ function handleSearch() {
     <!-- Main Area -->
     <div class="flex-1 flex flex-col min-w-0">
       <!-- Top Bar -->
-      <header class="sticky top-0 z-20 px-6 py-3 bg-[#EAF6FF]/95 backdrop-blur border-b-3 border-doraInk/20 flex items-center justify-between gap-4">
+      <header class="shrink-0 sticky top-0 z-20 px-6 py-3 bg-[#EAF6FF]/95 backdrop-blur border-b-3 border-doraInk/20 flex items-center justify-between gap-4">
         <form @submit.prevent="handleSearch" class="flex-1 max-w-md flex items-center gap-2">
           <div class="relative flex-1">
             <input
@@ -147,7 +150,7 @@ function handleSearch() {
           </button>
 
           <!-- Pink Anywhere Door Quick Action -->
-          <button @click="showAnywhereDoor = true" class="pixel-btn pixel-btn-pink">
+          <button @click="showAnywhereDoor = true" aria-label="Anywhere Door" class="pixel-btn pixel-btn-pink">
             <span>Anywhere Door</span>
             <PixelGadgetIcon name="door" :size="16" />
           </button>
@@ -155,7 +158,7 @@ function handleSearch() {
       </header>
 
       <!-- Route Content -->
-      <main class="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+      <main class="flex-1 max-w-[1440px] w-full mx-auto" :class="isTraceList ? 'flex min-h-0 flex-col p-2 sm:p-4 lg:p-6' : 'p-6'">
         <router-view />
       </main>
     </div>
@@ -224,3 +227,58 @@ function handleSearch() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.trace-list-layout {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.trace-list-layout > aside {
+  height: 100%;
+}
+
+@media (max-width: 767px) {
+  .trace-list-layout > aside {
+    width: 3.5rem;
+    padding-inline: 4px;
+  }
+
+  .trace-list-layout aside nav button {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .trace-list-layout aside .font-pixel-retro,
+  .trace-list-layout aside .font-pixel-retro + div,
+  .trace-list-layout aside nav button > span:last-child,
+  .trace-list-layout aside nav .font-pixel,
+  .trace-list-layout .mascot-dock > div:last-child,
+  .trace-list-layout .mascot-dock > div:first-child > span,
+  .trace-list-layout header button span {
+    display: none;
+  }
+
+  .trace-list-layout .mascot-dock {
+    padding: 4px;
+  }
+
+  .trace-list-layout .mascot-dock > div:first-child {
+    justify-content: center;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .trace-list-layout header {
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .trace-list-layout header form,
+  .trace-list-layout header form > div {
+    min-width: 0;
+  }
+}
+</style>

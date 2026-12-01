@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { Trace } from '../api/types'
@@ -15,54 +15,112 @@ const total = ref(0)
 const loading = ref(false)
 const lastRefreshed = ref('')
 
-const search = ref((route.query.search as string) || '')
+const page = ref(1)
+const pageSize = ref(20)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+const tableViewport = ref<HTMLElement | null>(null)
+const loadError = ref('')
+
+const search = ref('')
 const statusFilter = ref('')
-const loopFilter = ref((route.query.has_loop as string) || '')
+const loopFilter = ref('')
 const toolFilter = ref('')
 
-async function fetchTraces(manual = false) {
-  if (loading.value) return
+function readFilters() {
+  return {
+    search: search.value.trim() || undefined,
+    status: statusFilter.value || undefined,
+    has_loop: loopFilter.value || undefined,
+    tool: toolFilter.value.trim() || undefined,
+  }
+}
+
+let appliedFilters = readFilters()
+let latestRequest = 0
+
+function fetchTraces(manual = false) {
+  const filters = readFilters()
+  const filtersChanged = JSON.stringify(filters) !== JSON.stringify(appliedFilters)
+  return loadPage(filtersChanged ? 1 : page.value, pageSize.value, filters, manual, filtersChanged)
+}
+
+function changePage(target: number) {
+  const nextPage = Math.max(1, Math.min(target, totalPages.value))
+  if (nextPage !== page.value) return loadPage(nextPage, pageSize.value, appliedFilters)
+}
+
+function changePageSize(size: number) {
+  if (Number.isInteger(size) && size > 0 && size !== pageSize.value) {
+    return loadPage(1, size, appliedFilters)
+  }
+}
+
+async function loadPage(
+  target: number,
+  size: number,
+  filters: ReturnType<typeof readFilters>,
+  manual = false,
+  filtersChanged = false,
+) {
+  const request = ++latestRequest
   loading.value = true
-  const t0 = Date.now()
+  loadError.value = ''
+  const startedAt = Date.now()
   if (manual) {
     mascot.playClick()
     mascot.setState('FLYING', '竹蜻蜓加速刷新 Trace 链路列表中...')
   }
   try {
-    const params: Record<string, any> = { limit: 60 }
-    if (search.value.trim()) params.search = search.value.trim()
-    if (statusFilter.value) params.status = statusFilter.value
-    if (loopFilter.value) params.has_loop = loopFilter.value
-    if (toolFilter.value.trim()) params.tool = toolFilter.value.trim()
-    const res = await api.listTraces(params)
-    // Ensure crisp visible loading feedback when manually refreshed
-    const elapsed = Date.now() - t0
-    if (manual && elapsed < 280) {
-      await new Promise((r) => setTimeout(r, 280 - elapsed))
+    // The last page may disappear between a refresh and its response.
+    while (true) {
+      const res = await api.listTraces({ ...filters, limit: size, offset: (target - 1) * size })
+      if (request !== latestRequest) return
+      const lastPage = Math.max(1, Math.ceil(res.total / size))
+      if (target > lastPage && res.total > 0) {
+        target = lastPage
+        continue
+      }
+      if (res.total === 0) target = 1
+      const remaining = 280 - (Date.now() - startedAt)
+      if (manual && remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+      if (request !== latestRequest) return
+      const resetScroll = filtersChanged || page.value !== target || pageSize.value !== size
+      appliedFilters = filters
+      page.value = target
+      pageSize.value = size
+      total.value = res.total
+      traces.value = res.items
+      if (resetScroll && tableViewport.value) tableViewport.value.scrollTop = 0
+      lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      if (filters.has_loop === 'true') {
+        mascot.setState('ALERT', `已筛选出 ${res.total} 条死循环异常 Trace，点击任意行进入 DAG 排查！`)
+      } else {
+        mascot.setState('INSPECTING', `共 ${res.total} 条 Trace 记录，点击查看瀑布流与 DAG 拓扑图！`, 3000)
+      }
+      break
     }
-    traces.value = res.items
-    total.value = res.total
-    lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-    if (loopFilter.value === 'true') {
-      mascot.setState('ALERT', `已筛选出 ${res.total} 条死循环异常 Trace，点击任意行进入 DAG 排查！`)
-    } else {
-      mascot.setState('INSPECTING', `共加载 ${res.total} 条 Trace 记录，点击查看瀑布流与 DAG 拓扑图！`, 3000)
+  } catch {
+    if (request === latestRequest) {
+      loadError.value = 'Trace 列表加载失败，请重试。'
+      mascot.setState('ALERT', loadError.value, 3000)
     }
   } finally {
-    loading.value = false
+    if (request === latestRequest) loading.value = false
   }
 }
 
 watch(
-  () => route.query,
-  (q) => {
-    if (typeof q.search === 'string') search.value = q.search
-    if (typeof q.has_loop === 'string') loopFilter.value = q.has_loop
+  () => [route.query.search, route.query.has_loop] as const,
+  ([querySearch, queryLoop]) => {
+    if (route.name !== 'traces') return
+    search.value = typeof querySearch === 'string' ? querySearch : ''
+    loopFilter.value = typeof queryLoop === 'string' ? queryLoop : ''
     fetchTraces()
   },
+  { immediate: true },
 )
 
-onMounted(() => fetchTraces(false))
+onBeforeUnmount(() => { latestRequest++ })
 
 function taskScore(tr: Trace) {
   const sc = tr.scores?.find((s) => s.name === 'task_completion' && s.source !== 'HUMAN')
@@ -71,9 +129,9 @@ function taskScore(tr: Trace) {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2 sm:gap-4">
     <!-- Header & Multi-dim Filters -->
-    <div class="pixel-card p-4">
+    <div class="pixel-card shrink-0 p-2 sm:p-4">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div class="flex items-center gap-2">
           <PixelGadgetIcon name="trace" :size="22" />
@@ -100,14 +158,14 @@ function taskScore(tr: Trace) {
         </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-3">
         <input
           v-model="search"
           @keyup.enter="fetchTraces(true)"
           placeholder="搜索 Trace ID / 输入 / 输出..."
-          class="pixel-input"
+          class="pixel-input min-w-0"
         />
-        <select v-model="statusFilter" @change="fetchTraces(true)" class="pixel-select">
+        <select v-model="statusFilter" @change="fetchTraces(true)" class="pixel-select min-w-0">
           <option value="">全部状态 (OK & ERROR)</option>
           <option value="OK">OK (正常)</option>
           <option value="ERROR">ERROR (异常)</option>
@@ -116,9 +174,9 @@ function taskScore(tr: Trace) {
           v-model="toolFilter"
           @keyup.enter="fetchTraces(true)"
           placeholder="按工具名过滤 (如 query_order)"
-          class="pixel-input"
+          class="pixel-input min-w-0"
         />
-        <select v-model="loopFilter" @change="fetchTraces(true)" class="pixel-select">
+        <select v-model="loopFilter" @change="fetchTraces(true)" class="pixel-select min-w-0">
           <option value="">死循环筛选: 全部</option>
           <option value="true">仅含死循环 (Loop Alert)</option>
           <option value="false">无死循环</option>
@@ -127,11 +185,11 @@ function taskScore(tr: Trace) {
     </div>
 
     <!-- Traces Table -->
-    <div class="pixel-card overflow-hidden relative">
+    <div class="pixel-card relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <div v-if="loading" class="pixel-loading-bar"></div>
-      <div class="overflow-x-auto transition-opacity duration-150" :class="loading ? 'opacity-55 pointer-events-none' : ''">
+      <div ref="tableViewport" role="region" aria-label="Trace 列表" tabindex="0" class="min-h-0 flex-1 overflow-auto overscroll-contain transition-opacity duration-150" :class="loading ? 'opacity-55 pointer-events-none' : ''">
         <table class="pixel-table">
-          <thead>
+          <thead class="sticky top-0 z-10">
             <tr>
               <th>Trace / Agent</th>
               <th>用户输入预览</th>
@@ -207,12 +265,27 @@ function taskScore(tr: Trace) {
                 正在加载 Trace 链路数据...
               </td>
             </tr>
-            <tr v-if="!loading && traces.length === 0">
+            <tr v-if="!loading && !loadError && traces.length === 0">
               <td colspan="8" class="text-center py-8 text-doraMuted">没有找到匹配的 Trace 记录</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p v-if="loadError" role="alert" class="shrink-0 px-3 py-1 text-sm text-doraRed">{{ loadError }}</p>
+      <nav aria-label="Trace 列表分页" class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-doraInk/20 px-2 py-2 sm:px-4">
+        <label class="flex items-center gap-2 text-xs text-doraInk">
+          每页
+          <select :value="pageSize" aria-label="每页条数" class="pixel-select w-auto" :disabled="loading"
+            @change="changePageSize(Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="size in [10, 20, 50]" :key="size" :value="size">{{ size }} 条</option>
+          </select>
+        </label>
+        <div class="flex items-center gap-2 text-xs sm:gap-3">
+          <button type="button" class="pixel-btn" :disabled="loading || page <= 1" @click="changePage(page - 1)">上一页</button>
+          <span class="whitespace-nowrap tabular-nums" aria-live="polite">第 {{ page }} / {{ totalPages }} 页</span>
+          <button type="button" class="pixel-btn" :disabled="loading || page >= totalPages" @click="changePage(page + 1)">下一页</button>
+        </div>
+      </nav>
     </div>
   </div>
 </template>
