@@ -54,3 +54,27 @@ func TestCasePolicyHardRulesAndUnknown(t *testing.T) {
 		t.Fatal("weights ignored")
 	}
 }
+
+func TestComparisonsOnlyScoreUnchangedPairedCases(t *testing.T) {
+	makeExp := func(items ...domain.DatasetItem) *domain.Experiment {
+		return &domain.Experiment{Status: "COMPLETED", TrialsPerItem: 1, Snapshot: &domain.ExperimentSnapshot{Mode: "execute", Items: items}}
+	}
+	a := domain.DatasetItem{ID: "a", Input: "same"}
+	b := domain.DatasetItem{ID: "b", Input: "old question"}
+	c := domain.DatasetItem{ID: "c"}
+	d := domain.DatasetItem{ID: "d"}
+	e := domain.DatasetItem{ID: "e"}
+	b2 := b
+	b2.Input = "changed question"
+	run := func(id string, ok bool) domain.ExperimentRun {
+		status := "OK"
+		if !ok {
+			status = "EVAL_ERROR"
+		}
+		return domain.ExperimentRun{DatasetItemID: id, TrialIndex: 1, Status: status}
+	}
+	status, base, cand := comparableRuns(makeExp(a, b, c, e), makeExp(a, b2, d, e), []domain.ExperimentRun{run("a", true), run("b", true), run("c", true), run("e", true)}, []domain.ExperimentRun{run("a", true), run("b", true), run("d", true), run("e", false)})
+	if len(base) != 1 || len(cand) != 1 || base[0].DatasetItemID != "a" || status["b"] != "CHANGED" || status["c"] != "REMOVED" || status["d"] != "ADDED" || status["e"] != "INCOMPLETE" {
+		t.Fatal(status, base, cand)
+	}
+}

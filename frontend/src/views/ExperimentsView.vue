@@ -217,11 +217,11 @@ function subscribeSSE(expId: string) {
         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-center">
           <div class="p-2 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
             <div class="font-pixel text-[10px] text-doraMuted">PASS@1</div>
-            <div class="font-pixel text-base text-doraInk">{{ (exp.summary.pass_at_1 * 100).toFixed(1) }}%</div>
+            <div class="font-pixel text-base text-doraInk">{{ exp.snapshot_hash && !exp.summary.valid_runs ? '—' : pct(exp.summary.pass_at_1) }}</div>
           </div>
           <div class="p-2 bg-[#E0F4FF] border-2 border-doraInk/40 rounded">
             <div class="font-pixel text-[10px] text-doraBlue">PASS^{{ exp.trials_per_item }} 稳定性</div>
-            <div class="font-pixel text-base text-doraBlue">{{ (exp.summary.pass_power_k * 100).toFixed(1) }}%</div>
+            <div class="font-pixel text-base text-doraBlue">{{ exp.snapshot_hash && !exp.summary.complete_groups ? '—' : pct(exp.summary.pass_power_k) }}</div>
           </div>
           <div class="p-2 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
             <div class="font-pixel text-[10px] text-doraMuted">TASK COMP</div>
@@ -237,11 +237,11 @@ function subscribeSSE(expId: string) {
           </div>
           <div class="p-2 bg-[#F8FAFC] border-2 border-doraInk/25 rounded">
             <div class="font-pixel text-[10px] text-doraMuted">P95 LATENCY</div>
-            <div class="font-pixel text-base text-doraInk">{{ Math.round(exp.summary.p95_latency_ms) }}ms</div>
+            <div class="font-pixel text-base text-doraInk">{{ exp.snapshot_hash && !exp.summary.latency_samples ? '—' : Math.round(exp.summary.p95_latency_ms)+'ms' }}</div>
           </div>
           <div class="p-2 bg-[#FFEDD5] border-2 border-doraInk/30 rounded">
             <div class="font-pixel text-[10px] text-[#C2410C]">CPST 铜锣烧</div>
-            <div class="font-pixel text-base text-[#C2410C]">${{ exp.summary.cpst_usd.toFixed(4) }}</div>
+            <div class="font-pixel text-base text-[#C2410C]">{{ exp.snapshot_hash && (!exp.summary.success_count || exp.summary.cost_samples !== exp.completed_runs) ? '—' : '$'+exp.summary.cpst_usd.toFixed(4) }}</div>
           </div>
         </div>
 
@@ -254,6 +254,7 @@ function subscribeSSE(expId: string) {
                 <th>输入</th>
                 <th>实际输出</th>
                 <th>判定</th>
+                <th>触发证据</th>
                 <th>耗时 / 成本</th>
                 <th>Trace</th>
               </tr>
@@ -273,9 +274,10 @@ function subscribeSSE(expId: string) {
                     {{ rn.status === 'UNKNOWN' ? '证据不足' : rn.status === 'EVAL_ERROR' ? '评测出错' : rn.status === 'EXEC_ERROR' ? '执行异常' : rn.passed ? 'PASS' : 'FAIL' }}
                   </span>
                 </td>
-                <td class="font-mono text-xs">{{ rn.latency_ms }}ms / ${{ rn.cost_usd.toFixed(4) }}</td>
+                <td class="text-xs">{{ rn.arm === 'candidate' ? rn.skill_evidence?.triggered == null ? '未知' : rn.skill_evidence.triggered ? '已触发' : '未触发' : '—' }}</td>
+                <td class="font-mono text-xs">{{ rn.skill_evidence && !rn.skill_evidence.latency_measured ? '—' : rn.latency_ms+'ms' }} / {{ rn.skill_evidence && !rn.skill_evidence.cost_measured ? '—' : '$'+rn.cost_usd.toFixed(4) }}</td>
                 <td>
-                  <button @click="router.push(`/traces/${rn.trace_id}`)" class="text-xs font-bold text-doraBlue underline">
+                  <button v-if="rn.trace_id" @click="router.push(`/traces/${rn.trace_id}`)" class="text-xs font-bold text-doraBlue underline">
                     查看 DAG →
                   </button>
                 </td>

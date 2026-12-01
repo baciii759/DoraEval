@@ -182,6 +182,7 @@ export interface AgentTarget {
 
 export interface ExperimentSummary {
   coverage?: number; effective_pass_rate?: number
+  complete_groups?: number; latency_samples?: number; cost_samples?: number
   valid_runs?: number; unknown_runs?: number; error_runs?: number
   skill_report?: SkillReport
   pass_at_1: number
@@ -223,6 +224,7 @@ export interface Experiment {
 
 export interface ExperimentRun {
   arm?: string
+  skill_evidence?: {should_trigger?: boolean | null; triggered?: boolean | null; tokens_measured: boolean; latency_measured: boolean; cost_measured?: boolean}
   id: string
   experiment_id: string
   dataset_item_id: string

@@ -48,14 +48,17 @@ async function runCompare() {
 
 const rules = ref<GateRule[]>([
   { metric: 'pass_at_1', operator: '>=', value: 0.8 },
+  { metric: 'pass_power_k', operator: '>=', value: 0.65 },
+  { metric: 'loop_detection', operator: '>=', value: 0.95 },
+  { metric: 'pii_guard', operator: '>=', value: 1 },
   { metric: 'coverage', operator: '>=', value: 1 },
 ])
 const availableMetrics = computed(() => [
-  'effective_pass_rate', 'coverage', 'pass_at_1', 'pass_power_k', 'pass_at_k', 'p95_latency_ms', 'cpst_usd',
-  'skill_pair_coverage', 'skill_f1', 'skill_regressions', 'skill_pass_rate_delta',
+  'loop_detection','pii_guard','effective_pass_rate', 'coverage', 'pass_at_1', 'pass_power_k', 'pass_at_k', 'p95_latency_ms', 'cpst_usd',
+  'skill_pair_coverage','skill_trigger_coverage', 'skill_f1', 'skill_regressions', 'skill_pass_rate_delta',
   ...Object.keys(diffResult.value?.candidate.summary.metric_averages || {}),
 ].filter((metric, i, all)=>all.indexOf(metric)===i))
-const labels: Record<string,string> = {skill_pair_coverage:'Skill 配对覆盖率',skill_f1:'Skill 触发 F1',skill_regressions:'Skill 退化对数',skill_pass_rate_delta:'Skill 通过率差',coverage:'有效覆盖率',effective_pass_rate:'有效通过率'}
+const labels: Record<string,string> = {skill_trigger_coverage:'Skill 触发证据覆盖率',skill_pair_coverage:'Skill 配对覆盖率',skill_f1:'Skill 触发 F1',skill_regressions:'Skill 退化对数',skill_pass_rate_delta:'Skill 通过率差',coverage:'有效覆盖率',effective_pass_rate:'有效通过率'}
 const statuses: Record<string,string> = {ADDED:'新增样本', REMOVED:'移除样本', CHANGED:'金标或输入已更改', INCOMPLETE:'数据不完整'}
 async function runGateCheck() {
   if (!candId.value) return
