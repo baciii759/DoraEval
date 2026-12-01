@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useMessage } from '../stores/message'
 import type { AgentRuntimeBundle, MCPServer, PromptAsset, SkillAsset } from '../api/types'
@@ -7,6 +8,7 @@ import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 import { useMascotStore } from '../stores/mascot'
 
 const mascot = useMascotStore()
+const router = useRouter()
 const activeTab = ref<'prompts' | 'skills' | 'mcps' | 'bundle'>('prompts')
 const message = useMessage()
 const showToast = message.show
@@ -547,6 +549,7 @@ onMounted(async () => {
             >
               复制 Raw URL
             </button>
+            <button v-if="activeSkill.enabled" @click="router.push({ path: '/experiments', query: { mode: 'skill_pair', skill: activeSkill.id } })" class="pixel-btn text-xs">评测 Skill</button>
             <button @click="toggleSkillEnabled(activeSkill)" class="pixel-btn text-xs">
               {{ activeSkill.enabled ? '停用' : '启用' }}
             </button>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ScoreBadge from '../components/ScoreBadge.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
@@ -112,6 +113,8 @@ const dryActual = ref('')
 const dryExpected = ref('')
 const dryExpTools = ref('')
 const dryActTools = ref('')
+const evidenceJSON = ref('')
+const dryError = ref('')
 const dryResult = ref<Score | null>(null)
 const dryLoading = ref(false)
 
@@ -235,9 +238,20 @@ async function deleteActiveEvaluator() {
 async function runDryTest() {
   if (!activeEval.value) return
   dryLoading.value = true
+  dryError.value = ''
+  dryResult.value = null
   mascot.setState('JUDGING', `正在沙盒 Dry-Run 测评器「${activeEval.value.name}」...`)
   try {
+    let evidence: Record<string, unknown> = {}
+    if (evidenceJSON.value.trim()) {
+      const parsed = JSON.parse(evidenceJSON.value)
+      if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('用例与实测证据需要填写 JSON 对象')
+      for (const key of ['spec','observations','total_tokens','duration_ms','preview_unchanged']) {
+        if (key in parsed) evidence[key] = parsed[key]
+      }
+    }
     dryResult.value = await api.dryRunEvaluator(activeEval.value.id, {
+      ...evidence,
       input: dryInput.value,
       actual_output: dryActual.value,
       expected_output: dryExpected.value,
@@ -246,10 +260,10 @@ async function runDryTest() {
     })
     mascot.setState(
       dryResult.value.passed ? 'SUCCESS' : 'ALERT',
-      `Dry-Run 完成：得分 ${(dryResult.value.value_numeric * 100).toFixed(0)}% (${dryResult.value.passed ? 'PASS' : 'FAIL'})`,
+      `试评完成 · ${dryResult.value.outcome || (dryResult.value.passed ? 'PASS' : 'FAIL')}`,
       3500,
     )
-  } finally {
+  } catch (ex: any) { dryError.value = ex.response?.data?.error || ex.message || '试评失败' } finally {
     dryLoading.value = false
   }
 }
@@ -456,6 +470,7 @@ onMounted(() => loadEvaluators())
             <select v-model="editForm.mode" class="pixel-select w-full">
               <option value="in_order">in_order（关键工具按序出现，允许穿插辅助步骤）</option>
               <option value="strict">strict（工具序列与预期严格一致）</option>
+              <option value="tool_assertions">工具参数、返回与轮次断言</option>
               <option value="subset">subset（包含全部必选工具，不限顺序）</option>
               <option value="tool_f1">tool_f1（工具选择查准/查全 F1）</option>
               <option value="step_efficiency">step_efficiency（步数效率 Optimal / Actual）</option>
@@ -472,6 +487,9 @@ onMounted(() => loadEvaluators())
                 <option value="keyword_overlap">keyword_overlap（中英文关键词语义重叠度）</option>
                 <option value="exact_match">exact_match（精确字符串匹配）</option>
                 <option value="regex">regex（自定义正则表达式校验）</option>
+                <option value="token_budget">用例 Token 上限</option>
+                <option value="duration_budget">用例耗时上限</option>
+                <option value="supplement_changes">多主题补充位置与预览断言</option>
                 <option value="json_valid">json_valid（合法 JSON 格式校验）</option>
               </select>
             </div>
@@ -529,6 +547,12 @@ onMounted(() => loadEvaluators())
             </div>
           </div>
 
+          <details class="text-xs">
+            <summary class="cursor-pointer font-semibold">用例与实测证据（可选）</summary>
+            <label class="block mt-2">JSON 证据<textarea v-model="evidenceJSON" rows="4" class="pixel-textarea w-full font-mono text-xs" placeholder='{"spec":{"budget":{"tokens":1000}},"total_tokens":960}'/></label>
+            <p class="text-doraMuted">工具断言可传 observations 数组。预算通过 total_tokens、duration_ms 指定实际测量值，预览检查通过 preview_unchanged 指定。</p>
+          </details>
+          <p v-if="dryError" role="alert" class="text-xs text-doraRed">{{ dryError }}</p>
           <button @click="runDryTest" :disabled="dryLoading" class="pixel-btn pixel-btn-blue">
             <PixelGadgetIcon name="copter" :size="15" />
             {{ dryLoading ? '评测中...' : '运行 Dry-Run 调试' }}
@@ -552,10 +576,11 @@ onMounted(() => loadEvaluators())
 
         <!-- Tab 3: Calibration Panel -->
         <div v-else-if="calibration" class="space-y-4">
+          <p v-if="calibration.positive_count != null" class="text-xs text-doraMuted">已配对人工正例 {{ calibration.positive_count }}，负例 {{ calibration.negative_count }}。每类至少 {{ calibration.minimum_per_class }} 条。<span v-if="calibration.evaluator_version">评分器版本 {{ calibration.evaluator_version.slice(0,12) }}</span></p>
           <div class="grid grid-cols-3 gap-3">
             <div class="pixel-card-sm p-3 text-center">
               <div class="font-pixel text-xs text-doraMuted">COHEN'S KAPPA</div>
-              <div class="font-pixel text-2xl text-doraBlue mt-1">{{ calibration.cohens_kappa.toFixed(3) }}</div>
+              <div class="font-pixel text-2xl text-doraBlue mt-1">{{ calibration.sample_count ? calibration.cohens_kappa.toFixed(3) : '—' }}</div>
               <span
                 class="pixel-badge mt-1"
                 :class="calibration.status === 'CALIBRATED' ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEF3C7] text-[#B45309]'"
@@ -565,7 +590,7 @@ onMounted(() => loadEvaluators())
             </div>
             <div class="pixel-card-sm p-3 text-center">
               <div class="font-pixel text-xs text-doraMuted">AGREEMENT RATE</div>
-              <div class="font-pixel text-2xl text-doraGreen mt-1">{{ (calibration.agreement_rate * 100).toFixed(1) }}%</div>
+              <div class="font-pixel text-2xl text-doraGreen mt-1">{{ calibration.sample_count ? (calibration.agreement_rate * 100).toFixed(1) + '%' : '—' }}</div>
               <div class="text-xs text-doraMuted mt-1">业界校准目标 ≥ 85%</div>
             </div>
             <div class="pixel-card-sm p-3 text-center">

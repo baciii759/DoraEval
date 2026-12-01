@@ -19,6 +19,7 @@ import (
 
 type EvalInput struct {
 	ProjectID          string
+	Spec               domain.CaseSpec
 	Trace              *domain.Trace
 	Observations       []domain.Observation
 	Input              string
@@ -42,15 +43,16 @@ func NewEngine() *Engine {
 
 func (e *Engine) Evaluate(ctx context.Context, ev *domain.Evaluator, in EvalInput, judgeCfg *domain.JudgeSettings) domain.Score {
 	score := domain.Score{
-		ID:              "sc_" + uuid.NewString()[:10],
-		ProjectID:       in.ProjectID,
-		ExperimentID:    in.ExperimentID,
-		ExperimentRunID: in.ExperimentRunID,
-		EvaluatorID:     ev.ID,
-		Name:            ev.MetricKey,
-		DataType:        "NUMERIC",
-		Source:          in.Source,
-		CreatedAt:       time.Now().UTC(),
+		ID:               "sc_" + uuid.NewString()[:10],
+		ProjectID:        in.ProjectID,
+		ExperimentID:     in.ExperimentID,
+		ExperimentRunID:  in.ExperimentRunID,
+		EvaluatorID:      ev.ID,
+		EvaluatorVersion: domain.EvalVersion(ev, judgeCfg),
+		Name:             ev.MetricKey,
+		DataType:         "NUMERIC",
+		Source:           in.Source,
+		CreatedAt:        time.Now().UTC(),
 	}
 	if in.Trace != nil {
 		score.TraceID = in.Trace.ID
@@ -87,9 +89,11 @@ func (e *Engine) Evaluate(ctx context.Context, ev *domain.Evaluator, in EvalInpu
 		}
 		e.evalWebhook(ctx, ev, in, &score)
 	default:
-		score.ValueNumeric = 0.5
-		score.Passed = score.ValueNumeric >= ev.PassThreshold
-		score.Reasoning = "Unknown evaluator type; defaulted to 0.5"
+		unscored(&score, "ERROR", "不支持的评测器类型 "+ev.Type)
+	}
+	score.Outcome = score.EffectiveOutcome()
+	if !score.Valid() {
+		score.Passed = false
 	}
 	score.ValueNumeric = Round4(score.ValueNumeric)
 	return score
@@ -148,16 +152,12 @@ func (e *Engine) evalDeterministic(ev *domain.Evaluator, in EvalInput, sc *domai
 	case "regex":
 		pattern := cfgString(ev.Config, "pattern", "")
 		if pattern == "" {
-			sc.ValueNumeric = 1.0
-			sc.Passed = true
-			sc.Reasoning = "Empty regex pattern treated as pass"
+			unscored(sc, "ERROR", "正则表达式未配置")
 			return
 		}
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			sc.ValueNumeric = 0
-			sc.Passed = false
-			sc.Reasoning = "Invalid regex: " + err.Error()
+			unscored(sc, "ERROR", "正则表达式配置无效："+err.Error())
 			return
 		}
 		if re.MatchString(out) {
@@ -181,33 +181,31 @@ func (e *Engine) evalDeterministic(ev *domain.Evaluator, in EvalInput, sc *domai
 			sc.Reasoning = "Invalid JSON: " + err.Error()
 		}
 	case "exact_match":
-		if strings.EqualFold(out, exp) && exp != "" {
-			sc.ValueNumeric = 1.0
-			sc.Passed = true
-			sc.Reasoning = "Exact string match with expected output."
-		} else {
-			sim := tokenOverlapSimilarity(out, exp)
-			sc.ValueNumeric = sim
-			sc.Passed = sim >= ev.PassThreshold
-			sc.Reasoning = fmt.Sprintf("Exact match failed; token overlap similarity = %.2f (threshold %.2f).", sim, ev.PassThreshold)
+		if in.ExpectedOutput == "" {
+			unscored(sc, "UNKNOWN", "未设置精确匹配的参考输出")
+			return
 		}
-	default: // keyword_overlap / contains
+		binaryScore(sc, in.ActualOutput == in.ExpectedOutput, "实际文本与参考输出完全一致", "实际文本与参考输出不一致")
+	case "contains":
 		if exp == "" {
-			if out != "" && (in.Trace == nil || in.Trace.Status == "OK") {
-				sc.ValueNumeric = 0.9
-				sc.Passed = true
-				sc.Reasoning = "非空有效回复且执行状态正常。"
-			} else {
-				sc.ValueNumeric = 0.1
-				sc.Passed = false
-				sc.Reasoning = "输出为空或 Trace 状态为 ERROR。"
-			}
+			unscored(sc, "UNKNOWN", "未设置必含文本")
+			return
+		}
+		binaryScore(sc, strings.Contains(out, exp), "包含预期文本", "未包含预期文本")
+	case "keyword_overlap":
+		if exp == "" {
+			unscored(sc, "UNKNOWN", "未提供参考文本，无法计算相似度")
 			return
 		}
 		sim := tokenOverlapSimilarity(out, exp)
-		sc.ValueNumeric = sim
-		sc.Passed = sim >= ev.PassThreshold
-		sc.Reasoning = fmt.Sprintf("关键语义词项匹配度 %.1f%% (及格阈值 %.0f%%)。", sim*100, ev.PassThreshold*100)
+		sc.ValueNumeric, sc.Passed = sim, sim >= ev.PassThreshold
+		sc.Reasoning = fmt.Sprintf("词项匹配度 %.1f%%，阈值 %.0f%%", sim*100, ev.PassThreshold*100)
+	case "token_budget", "duration_budget":
+		evaluateBudget(mode, in, sc)
+	case "supplement_changes":
+		evaluateSupplement(in, sc)
+	default:
+		unscored(sc, "ERROR", "不支持的确定性评分规则 "+mode)
 	}
 }
 
@@ -230,6 +228,10 @@ func (e *Engine) evalTrajectory(ev *domain.Evaluator, in EvalInput, sc *domain.S
 
 	switch mode {
 	case "loop_detection":
+		if len(in.Observations) == 0 || (in.Trace != nil && in.Trace.Metadata["tools_measured"] == false && len(actualTools) == 0) {
+			unscored(sc, "UNKNOWN", "缺少可检查的执行轨迹")
+			return
+		}
 		hasLoop, detail := ingestion.DetectLoop(in.Observations)
 		sc.DataType = "BOOLEAN"
 		if hasLoop {
@@ -245,20 +247,16 @@ func (e *Engine) evalTrajectory(ev *domain.Evaluator, in EvalInput, sc *domain.S
 
 	case "step_efficiency":
 		optSteps := len(expectedTools)
+		if len(in.Spec.Calls) > 0 {
+			optSteps = len(in.Spec.Calls)
+		}
 		if optSteps == 0 {
-			optSteps = 2
+			unscored(sc, "UNKNOWN", "用例未指定预期工具步骤，无法评估步数效率")
+			return
 		}
 		actualSteps := len(actualTools)
 		if actualSteps == 0 {
-			if len(expectedTools) == 0 {
-				sc.ValueNumeric = 1.0
-				sc.Passed = true
-				sc.Reasoning = "无需调用外部工具，步数效率满分。"
-			} else {
-				sc.ValueNumeric = 0.0
-				sc.Passed = false
-				sc.Reasoning = "未调用任何预期工具。"
-			}
+			binaryScore(sc, false, "", "未调用任何预期工具")
 			return
 		}
 		eff := math.Min(1.0, float64(optSteps)/float64(actualSteps))
@@ -268,24 +266,14 @@ func (e *Engine) evalTrajectory(ev *domain.Evaluator, in EvalInput, sc *domain.S
 		return
 
 	case "tool_f1":
+		if len(in.Spec.Calls) > 0 {
+			expectedTools = nil
+			for _, call := range in.Spec.Calls {
+				expectedTools = append(expectedTools, call.Name)
+			}
+		}
 		if len(expectedTools) == 0 {
-			// Evaluate based on tool execution success rate if no golden trajectory provided
-			if len(actualTools) == 0 {
-				sc.ValueNumeric = 1.0
-				sc.Passed = true
-				sc.Reasoning = "无预期工具约束且执行正常。"
-				return
-			}
-			okCount := 0
-			for _, o := range in.Observations {
-				if o.Type == "TOOL" && o.Status == "OK" {
-					okCount++
-				}
-			}
-			rate := float64(okCount) / float64(len(actualTools))
-			sc.ValueNumeric = rate
-			sc.Passed = rate >= ev.PassThreshold
-			sc.Reasoning = fmt.Sprintf("无金标轨迹，按工具调用成功率评估: %d/%d (%.1f%%)。", okCount, len(actualTools), rate*100)
+			unscored(sc, "UNKNOWN", "缺少工具选择金标，无法计算 F1")
 			return
 		}
 		p, r, f1 := computeToolPRF1(expectedTools, actualTools)
@@ -294,72 +282,10 @@ func (e *Engine) evalTrajectory(ev *domain.Evaluator, in EvalInput, sc *domain.S
 		sc.Reasoning = fmt.Sprintf("Tool Precision=%.2f, Recall=%.2f, F1=%.2f (期望: %v, 实际: %v)。", p, r, f1, expectedTools, actualTools)
 		return
 
-	case "strict":
-		matched := len(actualTools) == len(expectedTools)
-		if matched {
-			for i := range expectedTools {
-				if actualTools[i] != expectedTools[i] {
-					matched = false
-					break
-				}
-			}
-		}
-		if matched {
-			sc.ValueNumeric = 1.0
-			sc.Passed = true
-			sc.Reasoning = fmt.Sprintf("严格轨迹匹配通过: %v", actualTools)
-		} else {
-			_, _, f1 := computeToolPRF1(expectedTools, actualTools)
-			sc.ValueNumeric = f1 * 0.6
-			sc.Passed = false
-			sc.Reasoning = fmt.Sprintf("严格按序匹配失败 (期望: %v, 实际: %v)。", expectedTools, actualTools)
-		}
-		return
-
-	case "subset":
-		if len(expectedTools) == 0 {
-			sc.ValueNumeric = 1.0
-			sc.Passed = true
-			sc.Reasoning = "无必选工具集约束。"
-			return
-		}
-		actSet := map[string]bool{}
-		for _, t := range actualTools {
-			actSet[t] = true
-		}
-		hit := 0
-		for _, et := range expectedTools {
-			if actSet[et] {
-				hit++
-			}
-		}
-		ratio := float64(hit) / float64(len(expectedTools))
-		sc.ValueNumeric = ratio
-		sc.Passed = ratio >= ev.PassThreshold
-		sc.Reasoning = fmt.Sprintf("必选工具覆盖率 %d/%d (期望集合: %v, 实际: %v)。", hit, len(expectedTools), expectedTools, actualTools)
-		return
-
-	default: // "in_order"
-		if len(expectedTools) == 0 {
-			sc.ValueNumeric = 1.0
-			sc.Passed = true
-			sc.Reasoning = "无预期轨迹，跳过顺序匹配。"
-			return
-		}
-		ei := 0
-		for _, at := range actualTools {
-			if ei < len(expectedTools) && at == expectedTools[ei] {
-				ei++
-			}
-		}
-		ratio := float64(ei) / float64(len(expectedTools))
-		// Slight penalty for excessive extra loops
-		if len(actualTools) > len(expectedTools)+2 {
-			ratio *= 0.85
-		}
-		sc.ValueNumeric = ratio
-		sc.Passed = ratio >= ev.PassThreshold
-		sc.Reasoning = fmt.Sprintf("In-Order 关键步骤顺序匹配 %d/%d (期望: %v, 实际: %v)。", ei, len(expectedTools), expectedTools, actualTools)
+	case "strict", "subset", "in_order", "tool_assertions":
+		evaluateCalls(mode, in, sc)
+	default:
+		unscored(sc, "ERROR", "不支持的轨迹评分规则 "+mode)
 	}
 }
 
@@ -468,9 +394,9 @@ func (e *Engine) callOpenAIJudge(ctx context.Context, ev *domain.Evaluator, in E
 评分细则 (Rubric): %s
 
 裁判规则:
-1. 先进行逐步分析（Chain-of-Thought），再给出 0.0~1.0 的精确分值；请使用清晰、通俗的**中文**撰写 reasoning。
+1. 给出 0.0~1.0 的分值，用中文简要引用支持判定的可核查证据。
 2. 评测忠实度/幻觉时，请严格对照下方的「检索与工具返回上下文」逐条核验事实声明；若上下文确实缺失无法核验，将 verdict 设为 "UNKNOWN"。
-3. 严格仅输出合法 JSON 对象，字段为: {"reasoning": "中文逐步推理依据", "score": 0.0到1.0的数字, "verdict": "PASS"|"FAIL"|"UNKNOWN"}。
+3. 严格仅输出合法 JSON 对象，字段为: {"reasoning": "中文证据摘要", "score": 0.0到1.0的数字, "verdict": "PASS"|"FAIL"|"UNKNOWN"}。
 
 [用户输入]:
 %s
@@ -524,17 +450,27 @@ func (e *Engine) callOpenAIJudge(ctx context.Context, ev *domain.Evaluator, in E
 	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
 	content = stripCodeFence(content)
 	var judgeOut struct {
-		Reasoning string  `json:"reasoning"`
-		Score     float64 `json:"score"`
-		Verdict   string  `json:"verdict"`
+		Reasoning string   `json:"reasoning"`
+		Score     *float64 `json:"score"`
+		Verdict   string   `json:"verdict"`
 	}
 	if err := json.Unmarshal([]byte(content), &judgeOut); err != nil {
-		return fmt.Errorf("invalid judge JSON output: %w (raw: %s)", err, content)
+		return fmt.Errorf("裁判输出不是有效 JSON: %w", err)
 	}
-	sc.ValueNumeric = math.Max(0, math.Min(1, judgeOut.Score))
-	sc.ValueString = judgeOut.Verdict
-	sc.Passed = sc.ValueNumeric >= ev.PassThreshold && judgeOut.Verdict != "FAIL"
-	sc.Reasoning = fmt.Sprintf("[LLM-Judge %s] %s", cfg.Model, judgeOut.Reasoning)
+	switch judgeOut.Verdict {
+	case "UNKNOWN":
+		unscored(sc, "UNKNOWN", judgeOut.Reasoning)
+	case "PASS", "FAIL":
+		if judgeOut.Score == nil || *judgeOut.Score < 0 || *judgeOut.Score > 1 {
+			return fmt.Errorf("裁判 score 必须为 0 到 1 之间的数值")
+		}
+		sc.ValueNumeric = *judgeOut.Score
+		sc.Passed = judgeOut.Verdict == "PASS" && sc.ValueNumeric >= ev.PassThreshold
+		sc.ValueString = judgeOut.Verdict
+		sc.Reasoning = fmt.Sprintf("[LLM-Judge %s] %s", cfg.Model, judgeOut.Reasoning)
+	default:
+		return fmt.Errorf("裁判 verdict 必须是 PASS、FAIL 或 UNKNOWN")
+	}
 	return nil
 }
 
@@ -579,9 +515,7 @@ func stripCodeFence(s string) string {
 func (e *Engine) evalWebhook(ctx context.Context, ev *domain.Evaluator, in EvalInput, sc *domain.Score) {
 	url := cfgString(ev.Config, "webhook_url", "")
 	if url == "" {
-		sc.ValueNumeric = 0
-		sc.Passed = false
-		sc.Reasoning = "Webhook URL 未配置"
+		unscored(sc, "ERROR", "Webhook URL 未配置")
 		return
 	}
 	payload := map[string]any{
@@ -594,26 +528,46 @@ func (e *Engine) evalWebhook(ctx context.Context, ev *domain.Evaluator, in EvalI
 	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
-		sc.Reasoning = err.Error()
+		unscored(sc, "ERROR", "无法创建 Webhook 请求")
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		sc.ValueNumeric = 0
-		sc.Passed = false
-		sc.Reasoning = "Webhook 请求失败: " + err.Error()
+		unscored(sc, "ERROR", "Webhook 请求失败: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
-	var out struct {
-		Score     float64 `json:"score"`
-		Passed    bool    `json:"passed"`
-		Reasoning string  `json:"reasoning"`
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		unscored(sc, "ERROR", fmt.Sprintf("Webhook HTTP %d", resp.StatusCode))
+		return
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	sc.ValueNumeric = out.Score
-	sc.Passed = out.Passed || out.Score >= ev.PassThreshold
+	var out struct {
+		Score     *float64 `json:"score"`
+		Passed    *bool    `json:"passed"`
+		Reasoning string   `json:"reasoning"`
+		Outcome   string   `json:"outcome"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &out) != nil {
+		unscored(sc, "ERROR", "Webhook 返回无效 JSON")
+		return
+	}
+	switch out.Outcome {
+	case "UNKNOWN", "ERROR":
+		unscored(sc, out.Outcome, out.Reasoning)
+		return
+	case "", "PASS", "FAIL":
+	default:
+		unscored(sc, "ERROR", "Webhook outcome 无效")
+		return
+	}
+	if out.Score == nil || *out.Score < 0 || *out.Score > 1 {
+		unscored(sc, "ERROR", "Webhook score 必须为 0 到 1 之间的数值")
+		return
+	}
+	sc.ValueNumeric = *out.Score
+	sc.Passed = sc.ValueNumeric >= ev.PassThreshold && out.Outcome != "FAIL" && (out.Passed == nil || *out.Passed)
 	sc.Reasoning = out.Reasoning
 }
 

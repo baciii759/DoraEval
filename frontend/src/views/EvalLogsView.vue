@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ScoreBadge from '../components/ScoreBadge.vue'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
@@ -11,7 +12,7 @@ const mascot = useMascotStore()
 
 const items = ref<ScoreLogItem[]>([])
 const evaluators = ref<Evaluator[]>([])
-const stats = ref({ total: 0, pass_count: 0, fail_count: 0, human_count: 0 })
+const stats = ref({ total: 0, pass_count: 0, fail_count: 0, unknown_count: 0, error_count: 0, human_count: 0 })
 const loading = ref(false)
 const lastRefreshed = ref('')
 
@@ -55,6 +56,8 @@ async function loadLogs(manual = false) {
       total: res.total,
       pass_count: res.pass_count,
       fail_count: res.fail_count,
+      unknown_count: res.unknown_count ?? 0,
+      error_count: res.error_count ?? 0,
       human_count: res.human_count,
     }
     lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -82,14 +85,14 @@ onMounted(() => loadLogs(false))
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="pixel-card-sm p-3.5">
         <div class="text-xs font-bold text-doraMuted">总评测记录</div>
-        <div class="font-pixel text-2xl text-doraInk mt-1">{{ stats.total }}</div>
+        <div class="font-pixel text-2xl text-doraInk mt-1">{{ stats.total }}</div><div class="text-xs text-doraMuted">证据不足 {{ stats.unknown_count }} · 评测出错 {{ stats.error_count }}</div>
       </div>
       <div class="pixel-card-sm p-3.5">
         <div class="text-xs font-bold text-doraMuted">通过 (PASS)</div>
         <div class="font-pixel text-2xl text-doraGreen mt-1">
           {{ stats.pass_count }}
           <span class="text-xs font-mono text-doraMuted">
-            ({{ stats.total ? ((stats.pass_count / stats.total) * 100).toFixed(1) : '0.0' }}%)
+            ({{ (stats.pass_count + stats.fail_count) ? ((stats.pass_count / (stats.pass_count + stats.fail_count)) * 100).toFixed(1) + '%' : '—' }})
           </span>
         </div>
       </div>
@@ -147,7 +150,7 @@ onMounted(() => loadLogs(false))
           <option value="HUMAN">HUMAN (人工标注)</option>
         </select>
         <select v-model="passedFilter" @change="loadLogs(true)" class="pixel-select">
-          <option value="">全部判定 (PASS & FAIL)</option>
+          <option value="">全部判定</option>
           <option value="false">仅看未通过 (FAIL)</option>
           <option value="true">仅看通过 (PASS)</option>
         </select>
@@ -196,12 +199,7 @@ onMounted(() => loadLogs(false))
                 </span>
               </td>
               <td class="whitespace-nowrap">
-                <span
-                  class="pixel-badge"
-                  :class="item.passed ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEE2E2] text-doraRed'"
-                >
-                  {{ (item.value_numeric * 100).toFixed(0) }}% · {{ item.passed ? 'PASS' : 'FAIL' }}
-                </span>
+                <ScoreBadge :score="item"/>
               </td>
               <td class="max-w-[230px]">
                 <div class="truncate text-xs font-medium text-doraInk" :title="item.trace_input">
@@ -248,12 +246,7 @@ onMounted(() => loadLogs(false))
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="font-pixel text-base text-doraInk">{{ metricLabel(activeLog.name) }}</h3>
               <span class="pixel-badge bg-[#E0F4FF] text-doraBlue">{{ activeLog.source }}</span>
-              <span
-                class="pixel-badge"
-                :class="activeLog.passed ? 'bg-[#DCFCE7] text-doraGreen' : 'bg-[#FEE2E2] text-doraRed'"
-              >
-                {{ (activeLog.value_numeric * 100).toFixed(1) }}% · {{ activeLog.passed ? 'PASS' : 'FAIL' }}
-              </span>
+              <ScoreBadge :score="activeLog"/>
             </div>
             <div class="font-mono text-xs text-doraMuted mt-1">
               Trace: {{ activeLog.trace_id }} · Agent: {{ activeLog.agent_version || '-' }} · {{ fmtTime(activeLog.created_at) }}

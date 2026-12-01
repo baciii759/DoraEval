@@ -51,6 +51,7 @@ type Repository interface {
 
 	// Experiments
 	CreateExperiment(ctx context.Context, exp *Experiment) error
+	ClaimExperiment(ctx context.Context, id string) (bool, error)
 	UpdateExperiment(ctx context.Context, exp *Experiment) error
 	ListExperiments(ctx context.Context, projectID string) ([]Experiment, error)
 	GetExperiment(ctx context.Context, id string) (*Experiment, error)

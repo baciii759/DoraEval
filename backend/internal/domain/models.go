@@ -64,22 +64,24 @@ type Observation struct {
 }
 
 type Score struct {
-	ID              string    `json:"id"`
-	ProjectID       string    `json:"project_id"`
-	TraceID         string    `json:"trace_id"`
-	ObservationID   string    `json:"observation_id,omitempty"`
-	ExperimentID    string    `json:"experiment_id,omitempty"`
-	ExperimentRunID string    `json:"experiment_run_id,omitempty"`
-	EvaluatorID     string    `json:"evaluator_id,omitempty"`
-	Name            string    `json:"name"`
-	DataType        string    `json:"data_type"` // NUMERIC | BOOLEAN | CATEGORICAL
-	ValueNumeric    float64   `json:"value_numeric"`
-	ValueString     string    `json:"value_string,omitempty"`
-	Passed          bool      `json:"passed"`
-	Reasoning       string    `json:"reasoning,omitempty"`
-	Source          string    `json:"source"` // AUTO_RULE | TRAJECTORY | LLM_JUDGE | HUMAN | ONLINE
-	Author          string    `json:"author,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
+	Outcome          string    `json:"outcome,omitempty"`
+	EvaluatorVersion string    `json:"evaluator_version,omitempty"`
+	ID               string    `json:"id"`
+	ProjectID        string    `json:"project_id"`
+	TraceID          string    `json:"trace_id"`
+	ObservationID    string    `json:"observation_id,omitempty"`
+	ExperimentID     string    `json:"experiment_id,omitempty"`
+	ExperimentRunID  string    `json:"experiment_run_id,omitempty"`
+	EvaluatorID      string    `json:"evaluator_id,omitempty"`
+	Name             string    `json:"name"`
+	DataType         string    `json:"data_type"` // NUMERIC | BOOLEAN | CATEGORICAL
+	ValueNumeric     float64   `json:"value_numeric"`
+	ValueString      string    `json:"value_string,omitempty"`
+	Passed           bool      `json:"passed"`
+	Reasoning        string    `json:"reasoning,omitempty"`
+	Source           string    `json:"source"` // AUTO_RULE | TRAJECTORY | LLM_JUDGE | HUMAN | ONLINE
+	Author           string    `json:"author,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type Dataset struct {
@@ -95,6 +97,7 @@ type Dataset struct {
 }
 
 type DatasetItem struct {
+	Spec               CaseSpec       `json:"spec,omitempty"`
 	ID                 string         `json:"id"`
 	DatasetID          string         `json:"dataset_id"`
 	Input              string         `json:"input"`
@@ -133,58 +136,72 @@ type AgentTarget struct {
 }
 
 type ExperimentSummary struct {
-	PassAt1        float64            `json:"pass_at_1"`
-	PassAtK        float64            `json:"pass_at_k"`
-	PassPowerK     float64            `json:"pass_power_k"`
-	TrialsPerItem  int                `json:"trials_per_item"`
-	AvgLatencyMs   float64            `json:"avg_latency_ms"`
-	P95LatencyMs   float64            `json:"p95_latency_ms"`
-	TotalTokens    int                `json:"total_tokens"`
-	TotalCostUSD   float64            `json:"total_cost_usd"`
-	CPSTUSD        float64            `json:"cpst_usd"`
-	SuccessCount   int                `json:"success_count"`
-	TotalItems     int                `json:"total_items"`
-	MetricAverages map[string]float64 `json:"metric_averages"`
-	PassRates      map[string]float64 `json:"pass_rates"`
+	CompleteGroups    int                `json:"complete_groups"`
+	LatencySamples    int                `json:"latency_samples"`
+	CostSamples       int                `json:"cost_samples"`
+	ValidRuns         int                `json:"valid_runs"`
+	UnknownRuns       int                `json:"unknown_runs"`
+	ErrorRuns         int                `json:"error_runs"`
+	Coverage          float64            `json:"coverage"`
+	EffectivePassRate float64            `json:"effective_pass_rate"`
+	MetricCounts      map[string]int     `json:"metric_counts,omitempty"`
+	SkillReport       *SkillReport       `json:"skill_report,omitempty"`
+	PassAt1           float64            `json:"pass_at_1"`
+	PassAtK           float64            `json:"pass_at_k"`
+	PassPowerK        float64            `json:"pass_power_k"`
+	TrialsPerItem     int                `json:"trials_per_item"`
+	AvgLatencyMs      float64            `json:"avg_latency_ms"`
+	P95LatencyMs      float64            `json:"p95_latency_ms"`
+	TotalTokens       int                `json:"total_tokens"`
+	TotalCostUSD      float64            `json:"total_cost_usd"`
+	CPSTUSD           float64            `json:"cpst_usd"`
+	SuccessCount      int                `json:"success_count"`
+	TotalItems        int                `json:"total_items"`
+	MetricAverages    map[string]float64 `json:"metric_averages"`
+	PassRates         map[string]float64 `json:"pass_rates"`
 }
 
 type Experiment struct {
-	ID            string            `json:"id"`
-	ProjectID     string            `json:"project_id"`
-	Name          string            `json:"name"`
-	Description   string            `json:"description"`
-	DatasetID     string            `json:"dataset_id"`
-	DatasetName   string            `json:"dataset_name"`
-	TargetID      string            `json:"target_id"`
-	TargetName    string            `json:"target_name"`
-	PromptVersion string            `json:"prompt_version"`
-	EvaluatorIDs  []string          `json:"evaluator_ids"`
-	TrialsPerItem int               `json:"trials_per_item"`
-	Concurrency   int               `json:"concurrency"`
-	Status        string            `json:"status"` // PENDING | RUNNING | COMPLETED | FAILED
-	TotalRuns     int               `json:"total_runs"`
-	CompletedRuns int               `json:"completed_runs"`
-	Summary       ExperimentSummary `json:"summary"`
-	CreatedAt     time.Time         `json:"created_at"`
-	CompletedAt   *time.Time        `json:"completed_at,omitempty"`
+	Snapshot      *ExperimentSnapshot `json:"-"`
+	SnapshotHash  string              `json:"snapshot_hash,omitempty"`
+	ID            string              `json:"id"`
+	ProjectID     string              `json:"project_id"`
+	Name          string              `json:"name"`
+	Description   string              `json:"description"`
+	DatasetID     string              `json:"dataset_id"`
+	DatasetName   string              `json:"dataset_name"`
+	TargetID      string              `json:"target_id"`
+	TargetName    string              `json:"target_name"`
+	PromptVersion string              `json:"prompt_version"`
+	EvaluatorIDs  []string            `json:"evaluator_ids"`
+	TrialsPerItem int                 `json:"trials_per_item"`
+	Concurrency   int                 `json:"concurrency"`
+	Status        string              `json:"status"` // PENDING | RUNNING | COMPLETED | FAILED
+	TotalRuns     int                 `json:"total_runs"`
+	CompletedRuns int                 `json:"completed_runs"`
+	Summary       ExperimentSummary   `json:"summary"`
+	CreatedAt     time.Time           `json:"created_at"`
+	CompletedAt   *time.Time          `json:"completed_at,omitempty"`
 }
 
 type ExperimentRun struct {
-	ID             string    `json:"id"`
-	ExperimentID   string    `json:"experiment_id"`
-	DatasetItemID  string    `json:"dataset_item_id"`
-	TrialIndex     int       `json:"trial_index"`
-	TraceID        string    `json:"trace_id"`
-	Input          string    `json:"input"`
-	ExpectedOutput string    `json:"expected_output"`
-	ActualOutput   string    `json:"actual_output"`
-	Status         string    `json:"status"`
-	Passed         bool      `json:"passed"`
-	LatencyMs      int64     `json:"latency_ms"`
-	CostUSD        float64   `json:"cost_usd"`
-	Tokens         int       `json:"tokens"`
-	Scores         []Score   `json:"scores,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	Arm            string         `json:"arm,omitempty"`
+	Evidence       *SkillEvidence `json:"skill_evidence,omitempty"`
+	ID             string         `json:"id"`
+	ExperimentID   string         `json:"experiment_id"`
+	DatasetItemID  string         `json:"dataset_item_id"`
+	TrialIndex     int            `json:"trial_index"`
+	TraceID        string         `json:"trace_id"`
+	Input          string         `json:"input"`
+	ExpectedOutput string         `json:"expected_output"`
+	ActualOutput   string         `json:"actual_output"`
+	Status         string         `json:"status"`
+	Passed         bool           `json:"passed"`
+	LatencyMs      int64          `json:"latency_ms"`
+	CostUSD        float64        `json:"cost_usd"`
+	Tokens         int            `json:"tokens"`
+	Scores         []Score        `json:"scores,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 type AnnotationQueue struct {
@@ -282,34 +299,34 @@ type MetricDelta struct {
 }
 
 type ItemDiff struct {
-	DatasetItemID       string             `json:"dataset_item_id"`
-	InputPreview        string             `json:"input_preview"`
-	ExpectedOutput      string             `json:"expected_output"`
-	DiffStatus          string             `json:"diff_status"` // IMPROVED | REGRESSED | UNCHANGED
-	BaselinePassed      bool               `json:"baseline_passed"`
-	CandidatePassed     bool               `json:"candidate_passed"`
-	BaselineOutput      string             `json:"baseline_output"`
-	CandidateOutput     string             `json:"candidate_output"`
-	BaselineLatencyMs   int64              `json:"baseline_latency_ms"`
-	CandidateLatencyMs  int64              `json:"candidate_latency_ms"`
-	BaselineCostUSD     float64            `json:"baseline_cost_usd"`
-	CandidateCostUSD    float64            `json:"candidate_cost_usd"`
-	BaselineScores      map[string]float64 `json:"baseline_scores"`
-	CandidateScores     map[string]float64 `json:"candidate_scores"`
-	BaselineTraceID     string             `json:"baseline_trace_id"`
-	CandidateTraceID    string             `json:"candidate_trace_id"`
-	BaselinePassRate    float64            `json:"baseline_pass_rate"`
-	CandidatePassRate   float64            `json:"candidate_pass_rate"`
+	DatasetItemID      string             `json:"dataset_item_id"`
+	InputPreview       string             `json:"input_preview"`
+	ExpectedOutput     string             `json:"expected_output"`
+	DiffStatus         string             `json:"diff_status"` // IMPROVED | REGRESSED | UNCHANGED
+	BaselinePassed     bool               `json:"baseline_passed"`
+	CandidatePassed    bool               `json:"candidate_passed"`
+	BaselineOutput     string             `json:"baseline_output"`
+	CandidateOutput    string             `json:"candidate_output"`
+	BaselineLatencyMs  int64              `json:"baseline_latency_ms"`
+	CandidateLatencyMs int64              `json:"candidate_latency_ms"`
+	BaselineCostUSD    float64            `json:"baseline_cost_usd"`
+	CandidateCostUSD   float64            `json:"candidate_cost_usd"`
+	BaselineScores     map[string]float64 `json:"baseline_scores"`
+	CandidateScores    map[string]float64 `json:"candidate_scores"`
+	BaselineTraceID    string             `json:"baseline_trace_id"`
+	CandidateTraceID   string             `json:"candidate_trace_id"`
+	BaselinePassRate   float64            `json:"baseline_pass_rate"`
+	CandidatePassRate  float64            `json:"candidate_pass_rate"`
 }
 
 type ExperimentCompareResult struct {
-	Baseline        Experiment    `json:"baseline"`
-	Candidate       Experiment    `json:"candidate"`
-	MetricDeltas    []MetricDelta `json:"metric_deltas"`
-	ImprovedCount   int           `json:"improved_count"`
-	RegressedCount  int           `json:"regressed_count"`
-	UnchangedCount  int           `json:"unchanged_count"`
-	ItemDiffs       []ItemDiff    `json:"item_diffs"`
+	Baseline       Experiment    `json:"baseline"`
+	Candidate      Experiment    `json:"candidate"`
+	MetricDeltas   []MetricDelta `json:"metric_deltas"`
+	ImprovedCount  int           `json:"improved_count"`
+	RegressedCount int           `json:"regressed_count"`
+	UnchangedCount int           `json:"unchanged_count"`
+	ItemDiffs      []ItemDiff    `json:"item_diffs"`
 }
 
 type GateRule struct {
@@ -319,8 +336,9 @@ type GateRule struct {
 }
 
 type GateRuleResult struct {
+	Reason string   `json:"reason,omitempty"`
 	Rule   GateRule `json:"rule"`
-	Actual float64  `json:"actual"`
+	Actual *float64 `json:"actual"`
 	Passed bool     `json:"passed"`
 }
 
@@ -339,42 +357,42 @@ type ConfusionMatrix struct {
 }
 
 type DisagreementCase struct {
-	TraceID      string  `json:"trace_id"`
-	TraceName    string  `json:"trace_name"`
-	HumanPassed  bool    `json:"human_passed"`
-	JudgePassed  bool    `json:"judge_passed"`
-	HumanScore   float64 `json:"human_score"`
-	JudgeScore   float64 `json:"judge_score"`
-	JudgeReason  string  `json:"judge_reason"`
-	HumanNotes   string  `json:"human_notes"`
+	TraceID     string  `json:"trace_id"`
+	TraceName   string  `json:"trace_name"`
+	HumanPassed bool    `json:"human_passed"`
+	JudgePassed bool    `json:"judge_passed"`
+	HumanScore  float64 `json:"human_score"`
+	JudgeScore  float64 `json:"judge_score"`
+	JudgeReason string  `json:"judge_reason"`
+	HumanNotes  string  `json:"human_notes"`
 }
 
 type CalibrationReport struct {
-	EvaluatorID    string             `json:"evaluator_id"`
-	EvaluatorName  string             `json:"evaluator_name"`
-	MetricKey      string             `json:"metric_key"`
-	SampleCount    int                `json:"sample_count"`
-	AgreementRate  float64            `json:"agreement_rate"`
-	CohensKappa    float64            `json:"cohens_kappa"`
-	Status         string             `json:"status"` // CALIBRATED | NEEDS_TUNING | INSUFFICIENT_DATA
-	Matrix         ConfusionMatrix    `json:"matrix"`
-	Disagreements  []DisagreementCase `json:"disagreements"`
+	EvaluatorID   string             `json:"evaluator_id"`
+	EvaluatorName string             `json:"evaluator_name"`
+	MetricKey     string             `json:"metric_key"`
+	SampleCount   int                `json:"sample_count"`
+	AgreementRate float64            `json:"agreement_rate"`
+	CohensKappa   float64            `json:"cohens_kappa"`
+	Status        string             `json:"status"` // CALIBRATED | NEEDS_TUNING | INSUFFICIENT_DATA
+	Matrix        ConfusionMatrix    `json:"matrix"`
+	Disagreements []DisagreementCase `json:"disagreements"`
 }
 
 type OverviewMetrics struct {
-	TotalTraces         int                `json:"total_traces"`
-	ErrorTraces         int                `json:"error_traces"`
-	LoopTraces          int                `json:"loop_traces"`
-	AvgTaskCompletion   float64            `json:"avg_task_completion"`
-	LatestPassPowerK    float64            `json:"latest_pass_power_k"`
-	P50LatencyMs        float64            `json:"p50_latency_ms"`
-	P95LatencyMs        float64            `json:"p95_latency_ms"`
-	TotalTokens         int                `json:"total_tokens"`
-	TotalCostUSD        float64            `json:"total_cost_usd"`
-	CPSTUSD             float64            `json:"cpst_usd"`
-	RadarMetrics        map[string]float64 `json:"radar_metrics"`
-	ModelLeaderboard    []LeaderboardRow   `json:"model_leaderboard"`
-	ActiveAlertCount    int                `json:"active_alert_count"`
+	TotalTraces       int                `json:"total_traces"`
+	ErrorTraces       int                `json:"error_traces"`
+	LoopTraces        int                `json:"loop_traces"`
+	AvgTaskCompletion float64            `json:"avg_task_completion"`
+	LatestPassPowerK  float64            `json:"latest_pass_power_k"`
+	P50LatencyMs      float64            `json:"p50_latency_ms"`
+	P95LatencyMs      float64            `json:"p95_latency_ms"`
+	TotalTokens       int                `json:"total_tokens"`
+	TotalCostUSD      float64            `json:"total_cost_usd"`
+	CPSTUSD           float64            `json:"cpst_usd"`
+	RadarMetrics      map[string]float64 `json:"radar_metrics"`
+	ModelLeaderboard  []LeaderboardRow   `json:"model_leaderboard"`
+	ActiveAlertCount  int                `json:"active_alert_count"`
 }
 
 type LeaderboardRow struct {
@@ -500,10 +518,10 @@ type MCPServer struct {
 }
 
 type AgentRuntimeBundle struct {
-	Prompt     *PromptAsset   `json:"prompt,omitempty"`
-	Skills     []SkillAsset   `json:"skills"`
-	MCPServers map[string]any `json:"mcpServers"`
-	GeneratedAt time.Time     `json:"generated_at"`
+	Prompt      *PromptAsset   `json:"prompt,omitempty"`
+	Skills      []SkillAsset   `json:"skills"`
+	MCPServers  map[string]any `json:"mcpServers"`
+	GeneratedAt time.Time      `json:"generated_at"`
 }
 
 // --- Error Trace Diagnosis ---

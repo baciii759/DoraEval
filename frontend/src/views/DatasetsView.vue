@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import type { Dataset, DatasetItem } from '../api/types'
+import DatasetCaseEditor from '../components/DatasetCaseEditor.vue'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 import { useMascotStore } from '../stores/mascot'
 
@@ -17,7 +18,9 @@ const showNewDs = ref(false)
 const newDsForm = ref({ name: '', description: '', version: 'v1.0' })
 
 const showAddItem = ref(false)
-const newItemForm = ref({ input: '', expected_output: '', trajectoryStr: '' })
+const editItem = ref<DatasetItem | null>(null)
+function openEditor(item: DatasetItem | null = null) { editItem.value = item; showAddItem.value = true }
+async function savedItem() { showAddItem.value = false; await loadDatasets(activeDataset.value?.id) }
 
 const showImport = ref(false)
 const jsonlText = ref('')
@@ -42,23 +45,6 @@ async function createDataset() {
   newDsForm.value = { name: '', description: '', version: 'v1.0' }
   mascot.setState('SUCCESS', `记忆面包烘焙完成！已创建测评集「${created.name}」！`, 3000)
   await loadDatasets(created.id)
-}
-
-async function addItem() {
-  if (!activeDataset.value || !newItemForm.value.input.trim()) return
-  const traj = newItemForm.value.trajectoryStr
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  await api.createDatasetItem(activeDataset.value.id, {
-    input: newItemForm.value.input,
-    expected_output: newItemForm.value.expected_output,
-    expected_trajectory: traj,
-  })
-  showAddItem.value = false
-  newItemForm.value = { input: '', expected_output: '', trajectoryStr: '' }
-  await loadDatasets(activeDataset.value.id)
-  mascot.setState('SUCCESS', '成功写入一条黄金测评样本！', 2500)
 }
 
 async function removeItem(itemId: string) {
@@ -130,7 +116,7 @@ onMounted(() => loadDatasets())
         </div>
         <div class="flex items-center gap-2 flex-wrap">
           <button @click="showImport = true" class="pixel-btn pixel-btn-gold text-xs">JSONL 导入</button>
-          <button @click="showAddItem = true" class="pixel-btn pixel-btn-blue text-xs">+ 添加样本</button>
+          <button @click="openEditor()" class="pixel-btn pixel-btn-blue text-xs">+ 添加样本</button>
           <button @click="router.push('/experiments')" class="pixel-btn pixel-btn-pink text-xs">
             <PixelGadgetIcon name="copter" :size="14" />
             发起实验 →
@@ -146,7 +132,7 @@ onMounted(() => loadDatasets())
                 <th>用户输入 (Input)</th>
                 <th>黄金预期输出 (Expected Output)</th>
                 <th>黄金工具轨迹 (Expected Trajectory)</th>
-                <th>来源</th>
+                <th>来源 / 复核</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -174,9 +160,11 @@ onMounted(() => loadDatasets())
                   >
                     {{ it.source_trace_id }}
                   </button>
-                  <span v-else class="text-doraMuted">manual</span>
+                  <span v-else class="text-doraMuted">手工录入</span>
+                  <p class="mt-1 text-xs" :class="it.spec?.review === 'pending' ? 'text-amber-800' : 'text-doraMuted'">{{ it.spec?.review === 'pending' ? '待复核' : it.spec?.review === 'approved' ? '已复核' : '未记录复核状态' }}</p>
                 </td>
                 <td>
+                  <button @click="openEditor(it)" class="mr-3 text-xs text-doraBlue font-bold underline">复核 / 编辑</button>
                   <button @click="removeItem(it.id)" class="text-xs text-doraRed font-bold hover:underline">删除</button>
                 </td>
               </tr>
@@ -203,23 +191,11 @@ onMounted(() => loadDatasets())
       </div>
     </div>
 
-    <div v-if="showAddItem" class="fixed inset-0 z-50 bg-doraInk/50 flex items-center justify-center p-4" @click.self="showAddItem = false">
-      <div class="pixel-card max-w-lg w-full p-5 space-y-3">
-        <h3 class="font-pixel text-sm">添加黄金样本</h3>
-        <textarea v-model="newItemForm.input" rows="2" placeholder="用户输入 Prompt" class="pixel-textarea w-full"></textarea>
-        <textarea v-model="newItemForm.expected_output" rows="2" placeholder="预期输出" class="pixel-textarea w-full"></textarea>
-        <input v-model="newItemForm.trajectoryStr" placeholder="预期工具调用序列 (逗号分隔，如 query_order, issue_refund)" class="pixel-input w-full" />
-        <div class="flex justify-end gap-2">
-          <button @click="showAddItem = false" class="pixel-btn text-xs">取消</button>
-          <button @click="addItem" class="pixel-btn pixel-btn-blue text-xs">保存样本</button>
-        </div>
-      </div>
-    </div>
-
+    <DatasetCaseEditor v-if="showAddItem && activeDataset" :dataset-id="activeDataset.id" :item="editItem" @close="showAddItem = false" @saved="savedItem"/>
     <div v-if="showImport" class="fixed inset-0 z-50 bg-doraInk/50 flex items-center justify-center p-4" @click.self="showImport = false">
       <div class="pixel-card max-w-xl w-full p-5 space-y-3">
         <h3 class="font-pixel text-sm">JSONL 批量导入测评集</h3>
-        <p class="text-xs text-doraMuted">每行一条 JSON，支持 input / expected_output / expected_trajectory 字段。</p>
+        <p class="text-xs text-doraMuted">每行一个样本。spec 可包含多轮输入、Skill 触发金标、工具断言和预算。</p>
         <textarea v-model="jsonlText" rows="6" placeholder='{"input":"...","expected_output":"...","expected_trajectory":["tool_a","tool_b"]}' class="pixel-textarea w-full font-mono text-xs"></textarea>
         <div class="flex justify-end gap-2">
           <button @click="showImport = false" class="pixel-btn text-xs">取消</button>

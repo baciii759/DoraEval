@@ -346,8 +346,10 @@ CREATE TABLE IF NOT EXISTS trace_diagnoses (
 CREATE INDEX IF NOT EXISTS idx_diag_trace ON trace_diagnoses(trace_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_diag_proj ON trace_diagnoses(project_id, created_at DESC);
 `
-	_, err := s.db.Exec(ddl)
-	return err
+	if _, err := s.db.Exec(ddl); err != nil {
+		return err
+	}
+	return s.migrateEvaluationColumns()
 }
 
 func marshalJSON(v any, fallback string) string {
@@ -641,10 +643,10 @@ func (s *Store) SaveScore(ctx context.Context, sc *domain.Score) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT OR REPLACE INTO scores (
 	id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
-	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at, outcome, evaluator_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sc.ID, sc.ProjectID, sc.TraceID, sc.ObservationID, sc.ExperimentID, sc.ExperimentRunID, sc.EvaluatorID,
-		sc.Name, sc.DataType, sc.ValueNumeric, sc.ValueString, boolToInt(sc.Passed), sc.Reasoning, sc.Source, sc.Author, sc.CreatedAt,
+		sc.Name, sc.DataType, sc.ValueNumeric, sc.ValueString, boolToInt(sc.Passed), sc.Reasoning, sc.Source, sc.Author, sc.CreatedAt, sc.Outcome, sc.EvaluatorVersion,
 	)
 	return err
 }
@@ -661,11 +663,15 @@ func (s *Store) queryScores(ctx context.Context, query string, args ...any) ([]d
 		var passed int
 		if err := rows.Scan(
 			&sc.ID, &sc.ProjectID, &sc.TraceID, &sc.ObservationID, &sc.ExperimentID, &sc.ExperimentRunID, &sc.EvaluatorID,
-			&sc.Name, &sc.DataType, &sc.ValueNumeric, &sc.ValueString, &passed, &sc.Reasoning, &sc.Source, &sc.Author, &sc.CreatedAt,
+			&sc.Name, &sc.DataType, &sc.ValueNumeric, &sc.ValueString, &passed, &sc.Reasoning, &sc.Source, &sc.Author, &sc.CreatedAt, &sc.Outcome, &sc.EvaluatorVersion,
 		); err != nil {
 			return nil, err
 		}
 		sc.Passed = passed == 1
+		sc.Outcome = sc.EffectiveOutcome()
+		if !sc.Valid() {
+			sc.Passed = false
+		}
 		res = append(res, sc)
 	}
 	return res, nil
@@ -674,14 +680,14 @@ func (s *Store) queryScores(ctx context.Context, query string, args ...any) ([]d
 func (s *Store) ListScoresByTrace(ctx context.Context, traceID string) ([]domain.Score, error) {
 	return s.queryScores(ctx, `
 SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
-	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at, outcome, evaluator_version
 FROM scores WHERE trace_id = ? ORDER BY created_at DESC`, traceID)
 }
 
 func (s *Store) ListScoresByExperiment(ctx context.Context, experimentID string) ([]domain.Score, error) {
 	return s.queryScores(ctx, `
 SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
-	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at, outcome, evaluator_version
 FROM scores WHERE experiment_id = ? ORDER BY created_at DESC`, experimentID)
 }
 
@@ -689,12 +695,12 @@ func (s *Store) ListAllScores(ctx context.Context, projectID string) ([]domain.S
 	if projectID == "" {
 		return s.queryScores(ctx, `
 SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
-	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at, outcome, evaluator_version
 FROM scores ORDER BY created_at DESC`)
 	}
 	return s.queryScores(ctx, `
 SELECT id, project_id, trace_id, observation_id, experiment_id, experiment_run_id, evaluator_id,
-	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at
+	name, data_type, value_numeric, value_string, passed, reasoning, source, author, created_at, outcome, evaluator_version
 FROM scores WHERE project_id = ? ORDER BY created_at DESC`, projectID)
 }
 
@@ -761,18 +767,18 @@ func (s *Store) DeleteDataset(ctx context.Context, id string) error {
 
 func (s *Store) CreateDatasetItem(ctx context.Context, item *domain.DatasetItem) error {
 	_, err := s.db.ExecContext(ctx, `
-INSERT OR REPLACE INTO dataset_items (id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT OR REPLACE INTO dataset_items (id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at, case_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.ID, item.DatasetID, item.Input, item.ExpectedOutput,
 		marshalJSON(item.ExpectedTrajectory, "[]"), marshalJSON(item.Metadata, "{}"),
-		item.SourceTraceID, item.CreatedAt,
+		item.SourceTraceID, item.CreatedAt, marshalJSON(item.Spec, "{}"),
 	)
 	return err
 }
 
 func (s *Store) ListDatasetItems(ctx context.Context, datasetID string) ([]domain.DatasetItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at
+SELECT id, dataset_id, input, expected_output, expected_trajectory_json, metadata_json, source_trace_id, created_at, case_json
 FROM dataset_items WHERE dataset_id = ? ORDER BY created_at ASC`, datasetID)
 	if err != nil {
 		return nil, err
@@ -781,8 +787,11 @@ FROM dataset_items WHERE dataset_id = ? ORDER BY created_at ASC`, datasetID)
 	var res []domain.DatasetItem
 	for rows.Next() {
 		var it domain.DatasetItem
-		var trajJSON, metaJSON string
-		if err := rows.Scan(&it.ID, &it.DatasetID, &it.Input, &it.ExpectedOutput, &trajJSON, &metaJSON, &it.SourceTraceID, &it.CreatedAt); err != nil {
+		var trajJSON, metaJSON, spec string
+		if err := rows.Scan(&it.ID, &it.DatasetID, &it.Input, &it.ExpectedOutput, &trajJSON, &metaJSON, &it.SourceTraceID, &it.CreatedAt, &spec); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(spec), &it.Spec); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(trajJSON), &it.ExpectedTrajectory)
@@ -793,9 +802,13 @@ FROM dataset_items WHERE dataset_id = ? ORDER BY created_at ASC`, datasetID)
 		if it.Metadata == nil {
 			it.Metadata = map[string]any{}
 		}
+		// Old trace promotions did not distinguish observed answers from reviewed gold.
+		if it.Spec.Review == "" && it.SourceTraceID != "" {
+			it.Spec.Review = "pending"
+		}
 		res = append(res, it)
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 func (s *Store) DeleteDatasetItem(ctx context.Context, id string) error {
@@ -936,32 +949,37 @@ func (s *Store) DeleteTarget(ctx context.Context, id string) error {
 
 func (s *Store) CreateExperiment(ctx context.Context, e *domain.Experiment) error {
 	_, err := s.db.ExecContext(ctx, `
-INSERT OR REPLACE INTO experiments (
+INSERT INTO experiments (
 	id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
 	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
-	status, total_runs, completed_runs, summary_json, created_at, completed_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	status, total_runs, completed_runs, summary_json, created_at, completed_at, snapshot_hash, snapshot_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.ProjectID, e.Name, e.Description, e.DatasetID, e.DatasetName, e.TargetID, e.TargetName,
 		e.PromptVersion, marshalJSON(e.EvaluatorIDs, "[]"), e.TrialsPerItem, e.Concurrency,
-		e.Status, e.TotalRuns, e.CompletedRuns, marshalJSON(e.Summary, "{}"), e.CreatedAt, e.CompletedAt,
+		e.Status, e.TotalRuns, e.CompletedRuns, marshalJSON(e.Summary, "{}"), e.CreatedAt, e.CompletedAt, e.SnapshotHash, marshalJSON(e.Snapshot, "null"),
 	)
 	return err
 }
 
 func (s *Store) UpdateExperiment(ctx context.Context, e *domain.Experiment) error {
-	return s.CreateExperiment(ctx, e)
+	_, err := s.db.ExecContext(ctx, "UPDATE experiments SET status=?,total_runs=?,completed_runs=?,summary_json=?,completed_at=? WHERE id=?", e.Status, e.TotalRuns, e.CompletedRuns, marshalJSON(e.Summary, "{}"), e.CompletedAt, e.ID)
+	return err
 }
 
 func scanExperiment(scanner interface{ Scan(...any) error }) (domain.Experiment, error) {
 	var e domain.Experiment
 	var evalIDsJSON, summaryJSON string
+	var snapshot string
 	var completedAt sql.NullTime
 	err := scanner.Scan(
 		&e.ID, &e.ProjectID, &e.Name, &e.Description, &e.DatasetID, &e.DatasetName, &e.TargetID, &e.TargetName,
 		&e.PromptVersion, &evalIDsJSON, &e.TrialsPerItem, &e.Concurrency,
-		&e.Status, &e.TotalRuns, &e.CompletedRuns, &summaryJSON, &e.CreatedAt, &completedAt,
+		&e.Status, &e.TotalRuns, &e.CompletedRuns, &summaryJSON, &e.CreatedAt, &completedAt, &e.SnapshotHash, &snapshot,
 	)
 	if err != nil {
+		return e, err
+	}
+	if err := json.Unmarshal([]byte(snapshot), &e.Snapshot); err != nil {
 		return e, err
 	}
 	if completedAt.Valid {
@@ -986,7 +1004,7 @@ func (s *Store) ListExperiments(ctx context.Context, projectID string) ([]domain
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
 	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
-	status, total_runs, completed_runs, summary_json, created_at, completed_at
+	status, total_runs, completed_runs, summary_json, created_at, completed_at, snapshot_hash, 'null'
 FROM experiments WHERE project_id = ? ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -1007,7 +1025,7 @@ func (s *Store) GetExperiment(ctx context.Context, id string) (*domain.Experimen
 	row := s.db.QueryRowContext(ctx, `
 SELECT id, project_id, name, description, dataset_id, dataset_name, target_id, target_name,
 	prompt_version, evaluator_ids_json, trials_per_item, concurrency,
-	status, total_runs, completed_runs, summary_json, created_at, completed_at
+	status, total_runs, completed_runs, summary_json, created_at, completed_at, snapshot_hash, snapshot_json
 FROM experiments WHERE id = ?`, id)
 	e, err := scanExperiment(row)
 	if err != nil {
@@ -1026,10 +1044,10 @@ func (s *Store) SaveExperimentRun(ctx context.Context, r *domain.ExperimentRun) 
 	_, err := s.db.ExecContext(ctx, `
 INSERT OR REPLACE INTO experiment_runs (
 	id, experiment_id, dataset_item_id, trial_index, trace_id,
-	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at, arm, evidence_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.ExperimentID, r.DatasetItemID, r.TrialIndex, r.TraceID,
-		r.Input, r.ExpectedOutput, r.ActualOutput, r.Status, boolToInt(r.Passed), r.LatencyMs, r.CostUSD, r.Tokens, r.CreatedAt,
+		r.Input, r.ExpectedOutput, r.ActualOutput, r.Status, boolToInt(r.Passed), r.LatencyMs, r.CostUSD, r.Tokens, r.CreatedAt, r.Arm, marshalJSON(r.Evidence, "null"),
 	)
 	return err
 }
@@ -1037,7 +1055,7 @@ INSERT OR REPLACE INTO experiment_runs (
 func (s *Store) ListExperimentRuns(ctx context.Context, experimentID string) ([]domain.ExperimentRun, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, experiment_id, dataset_item_id, trial_index, trace_id,
-	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at
+	input, expected_output, actual_output, status, passed, latency_ms, cost_usd, tokens, created_at, arm, evidence_json
 FROM experiment_runs WHERE experiment_id = ? ORDER BY dataset_item_id ASC, trial_index ASC`, experimentID)
 	if err != nil {
 		return nil, err
@@ -1047,10 +1065,14 @@ FROM experiment_runs WHERE experiment_id = ? ORDER BY dataset_item_id ASC, trial
 	for rows.Next() {
 		var r domain.ExperimentRun
 		var passed int
+		var evidence string
 		if err := rows.Scan(
 			&r.ID, &r.ExperimentID, &r.DatasetItemID, &r.TrialIndex, &r.TraceID,
-			&r.Input, &r.ExpectedOutput, &r.ActualOutput, &r.Status, &passed, &r.LatencyMs, &r.CostUSD, &r.Tokens, &r.CreatedAt,
+			&r.Input, &r.ExpectedOutput, &r.ActualOutput, &r.Status, &passed, &r.LatencyMs, &r.CostUSD, &r.Tokens, &r.CreatedAt, &r.Arm, &evidence,
 		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(evidence), &r.Evidence); err != nil {
 			return nil, err
 		}
 		r.Passed = passed == 1
