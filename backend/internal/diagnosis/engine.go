@@ -96,7 +96,8 @@ func (e *Engine) Diagnose(
 		strings.TrimSpace(judgeCfg.APIKey) != ""
 
 	if useLLM {
-		if err := e.enrichWithLLM(ctx, trace, diag, judgeCfg, strings.TrimSpace(opts.ExtraContext)); err == nil {
+		allowLoopDiagnosis := signals.HasLoop || trace.Status != "OK" || len(signals.ErrorSpans) > 0
+		if err := e.enrichWithLLM(ctx, diag, judgeCfg, strings.TrimSpace(opts.ExtraContext), allowLoopDiagnosis); err == nil {
 			diag.AnalysisSource = "LLM_ASSISTED"
 			diag.Model = judgeCfg.Model
 		}
@@ -580,10 +581,10 @@ func fallbackStr(s, def string) string {
 
 func (e *Engine) enrichWithLLM(
 	ctx context.Context,
-	trace *domain.Trace,
 	base *domain.TraceDiagnosis,
 	cfg *domain.JudgeSettings,
 	extraContext string,
+	allowLoopDiagnosis bool,
 ) error {
 	extraBlock := ""
 	if extraContext != "" {
@@ -668,6 +669,12 @@ func (e *Engine) enrichWithLLM(
 		return fmt.Errorf("invalid LLM diagnosis JSON: %w", err)
 	}
 
+	// A model can mistake repeated telemetry on a successful trace for a stuck
+	// agent. Retain the entire rule-based report if that verdict lacks support.
+	if !allowLoopDiagnosis && normalizeCategory(out.Category) == "LOOP_STUCK" {
+		return fmt.Errorf("unsupported loop diagnosis on successful trace")
+	}
+
 	if out.Severity != "" {
 		base.Severity = normalizeSeverity(out.Severity)
 	}
@@ -690,7 +697,6 @@ func (e *Engine) enrichWithLLM(
 	if len(out.Suggestions) > 0 {
 		base.Suggestions = out.Suggestions
 	}
-	_ = trace
 	return nil
 }
 

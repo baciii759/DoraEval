@@ -39,7 +39,7 @@ func EnsureDefaults(ctx context.Context, repo domain.Repository) error {
 		{
 			ID: "ev_loop_detect", ProjectID: proj.ID, Name: "死循环与无效重试检测 (Loop Guard)", MetricKey: "loop_detection",
 			Category: "L2_TRAJECTORY", Type: "TRAJECTORY", PassThreshold: 1.0, Enabled: true, CreatedAt: now,
-			Description: "确定性图环检测：识别连续 3 次及以上重复调用相同工具/参数的卡死死循环。",
+			Description: "同一条 Trace 内，同名工具以相同的非空输入调用至少 3 次时触发告警。",
 			Config:      map[string]any{"mode": "loop_detection"},
 		},
 		{

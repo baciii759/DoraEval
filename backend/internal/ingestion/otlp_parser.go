@@ -349,55 +349,54 @@ func ParseOTLP(projectID string, req *OTLPTraceRequest) ([]domain.Trace, []domai
 	return traces, allObs
 }
 
-// DetectLoop detects repeated identical/consecutive tool calls indicating an Agent retry/stuck loop.
-func DetectLoop(obs []domain.Observation) (bool, string) {
-	toolCounts := map[string]int{}
-	prevTool := ""
-	consecutive := 1
-	for _, o := range obs {
-		if o.Type != "TOOL" {
+// findToolLoops groups observation indices by tool name and recorded arguments.
+// Return groups in the order in which they first reach the alert threshold.
+func findToolLoops(obs []domain.Observation) ([][]int, string) {
+	type signature struct{ name, input string }
+	calls := make(map[signature][]int)
+	var matched []signature
+	for i, o := range obs {
+		if o.Type != "TOOL" || strings.TrimSpace(o.Name) == "" {
 			continue
 		}
-		sig := o.Name + "|" + strings.TrimSpace(o.Input)
-		toolCounts[sig]++
-		if toolCounts[sig] >= 3 {
-			return true, fmt.Sprintf("Tool '%s' called %d times with identical arguments", o.Name, toolCounts[sig])
+		input := strings.TrimSpace(o.Input)
+		if input == "" {
+			continue // Missing arguments cannot establish that two calls were identical.
 		}
-		if o.Name == prevTool {
-			consecutive++
-			if consecutive >= 3 {
-				return true, fmt.Sprintf("Consecutive loop on tool '%s' (%d times)", o.Name, consecutive)
-			}
-		} else {
-			prevTool = o.Name
-			consecutive = 1
+		key := signature{o.Name, input}
+		calls[key] = append(calls[key], i)
+		if len(calls[key]) == 3 {
+			matched = append(matched, key)
 		}
 	}
-	return false, ""
+	if len(matched) == 0 {
+		return nil, ""
+	}
+	groups := make([][]int, 0, len(matched))
+	for _, key := range matched {
+		groups = append(groups, calls[key])
+	}
+	return groups, fmt.Sprintf("Tool '%s' called %d times with identical arguments", matched[0].name, len(groups[0]))
+}
+
+// DetectLoop reports repeated tool calls with identical recorded arguments.
+func DetectLoop(obs []domain.Observation) (bool, string) {
+	groups, detail := findToolLoops(obs)
+	return len(groups) > 0, detail
 }
 
 // BuildTraceGraph constructs an interactive Vue Flow DAG with automatic loop edge detection.
 func BuildTraceGraph(traceID string, obs []domain.Observation) domain.TraceGraph {
 	sorted := append([]domain.Observation(nil), obs...)
-	sort.Slice(sorted, func(i, j int) bool {
+	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].StartTime.Before(sorted[j].StartTime)
 	})
-	hasLoop, loopDetail := DetectLoop(sorted)
+	loopGroups, loopDetail := findToolLoops(sorted)
 
 	nodes := make([]domain.GraphNode, 0, len(sorted))
 	edges := make([]domain.GraphEdge, 0, len(sorted))
 
-	seenToolName := map[string]string{} // toolName -> first node ID
-	toolRepeatCount := map[string]int{}
-
 	for i, o := range sorted {
-		isLoopNode := false
-		if o.Type == "TOOL" {
-			toolRepeatCount[o.Name]++
-			if toolRepeatCount[o.Name] >= 2 {
-				isLoopNode = true
-			}
-		}
 		col := i % 3
 		row := i / 3
 		x := 60 + col*290
@@ -414,42 +413,45 @@ func BuildTraceGraph(traceID string, obs []domain.Observation) domain.TraceGraph
 			LatencyMs: o.LatencyMs,
 			Tokens:    o.InputTokens + o.OutputTokens,
 			Model:     o.Model,
-			IsLoop:    isLoopNode && hasLoop,
 			X:         x,
 			Y:         y,
 		})
 
 		if i > 0 {
 			prev := sorted[i-1]
-			isLoopEdge := o.Type == "TOOL" && prev.Type == "TOOL" && o.Name == prev.Name
 			edges = append(edges, domain.GraphEdge{
 				ID:       fmt.Sprintf("e_%d_%s_%s", i, prev.ID, o.ID),
 				Source:   prev.ID,
 				Target:   o.ID,
 				Label:    fmt.Sprintf("step %d", i),
-				IsLoop:   isLoopEdge,
-				Animated: isLoopEdge || o.Status == "ERROR",
+				Animated: o.Status == "ERROR",
 			})
 		}
-		if o.Type == "TOOL" {
-			if firstID, ok := seenToolName[o.Name]; ok && hasLoop && toolRepeatCount[o.Name] >= 3 {
-				edges = append(edges, domain.GraphEdge{
-					ID:       fmt.Sprintf("loop_%s_%s", o.ID, firstID),
-					Source:   o.ID,
-					Target:   firstID,
-					Label:    "LOOP DETECTED!",
-					IsLoop:   true,
-					Animated: true,
-				})
-			} else if !ok {
-				seenToolName[o.Name] = o.ID
+	}
+
+	for _, group := range loopGroups {
+		for k, i := range group {
+			nodes[i].IsLoop = true
+			if k > 0 && group[k-1] == i-1 {
+				// Step edge i-1 connects observations i-1 and i.
+				edges[i-1].IsLoop = true
+				edges[i-1].Animated = true
 			}
 		}
+		first, last := nodes[group[0]].ID, nodes[group[len(group)-1]].ID
+		edges = append(edges, domain.GraphEdge{
+			ID:       fmt.Sprintf("loop_%s_%s", last, first),
+			Source:   last,
+			Target:   first,
+			Label:    "LOOP DETECTED!",
+			IsLoop:   true,
+			Animated: true,
+		})
 	}
 
 	return domain.TraceGraph{
 		TraceID:    traceID,
-		HasLoop:    hasLoop,
+		HasLoop:    len(loopGroups) > 0,
 		LoopDetail: loopDetail,
 		Nodes:      nodes,
 		Edges:      edges,

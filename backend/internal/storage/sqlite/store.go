@@ -346,8 +346,10 @@ CREATE TABLE IF NOT EXISTS trace_diagnoses (
 CREATE INDEX IF NOT EXISTS idx_diag_trace ON trace_diagnoses(trace_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_diag_proj ON trace_diagnoses(project_id, created_at DESC);
 `
-	_, err := s.db.Exec(ddl)
-	return err
+	if _, err := s.db.Exec(ddl); err != nil {
+		return err
+	}
+	return s.migrateLoopFlags()
 }
 
 func marshalJSON(v any, fallback string) string {

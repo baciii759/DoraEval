@@ -40,7 +40,7 @@
 DoraEval 原生支持 **OpenTelemetry GenAI 语义规范（`gen_ai.*`）** 与 **OpenInference（`openinference.*`）**，上报后自动完成：
 - **Span 树形瀑布流还原**（基于 `parentSpanId` 与 `startTimeUnixNano` / `endTimeUnixNano`）
 - **交互式 DAG 执行拓扑图生成**
-- **死循环自动检测（Loop Guard）**：同一工具同参数调用 ≥ 3 次，或连续 3 次调用同一工具自动标红告警
+- **死循环自动检测（Loop Guard）** 在同一条 Trace 内累计调用次数。同名工具以相同的非空输入调用至少 3 次时触发告警。
 - **Token 成本自动估算** 与 **线上实时评测规则（Online Eval Rules）自动触发**
 
 ### 2.1 Span 类型与核心属性映射表
@@ -578,7 +578,7 @@ def load_agent_runtime_bundle(url: str = BUNDLE_URL) -> dict:
 - **Q1：上报的 Trace 为什么在 DAG 图里没有展示工具节点？**
   - 请确认工具 Span 的 `type` 为 `TOOL`（Batch 模式），或 OTLP 属性包含 `gen_ai.operation.name=execute_tool` / `openinference.span.kind=TOOL` / `gen_ai.tool.name`。
 - **Q2：为什么触发了 `LOOP ALERT` 红警？**
-  - 平台内置 `DetectLoop` 算法检测到单条 Trace 中**同一工具以完全相同参数被调用 ≥ 3 次**，或**连续 3 次重复调用同一工具**。可在 Trace 详情页切换到 **DAG 视图** 查看红色虚线回边。
+  - `DetectLoop` 按工具名和输入文本统计调用次数。输入文本去除首尾空白后相同，且在同一条 Trace 中累计出现至少 3 次，就会触发告警。调用之间可以穿插其他步骤。检测器跳过缺失或仅含空白的输入，显式上报的 `{}` 会参与统计。可在 Trace 详情页的 **DAG 视图** 查看红色虚线回边。
 - **Q3：运行 `LLM_JUDGE` 测评器提示 `UNCONFIGURED` 怎么办？**
   - 请前往 **「Targets & LLM」** 右侧填写有效的 OpenAI-Compatible Base URL、Model 与 API Key 并保存；确定性规则与轨迹类测评器不受影响。
 - **Q4：如何快速验证 OTLP 上报是否连通？**

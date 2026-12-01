@@ -243,15 +243,16 @@ func (s *Server) handleOTLPIngest(c *gin.Context) {
 	}
 	var onlineScores int
 	for i := range traces {
-		signature := traceSignature(traces[i], obsByTrace[traces[i].ID])
-		if s.isDuplicateTrace(c.Request.Context(), &traces[i], signature) {
+		tObs := obsByTrace[traces[i].ID]
+		signature := traceSignature(traces[i], tObs)
+		stored := s.storedTraceSignature(c.Request.Context(), &traces[i])
+		if matchesOTLPSignature(stored, signature, traces[i], tObs) {
 			continue
 		}
 		if err := s.repo.SaveTrace(c.Request.Context(), &traces[i]); err != nil {
 			c.JSON(500, gin.H{"error": "trace storage failed"})
 			return
 		}
-		tObs := obsByTrace[traces[i].ID]
 		if err := s.repo.SaveObservations(c.Request.Context(), tObs); err != nil {
 			c.JSON(500, gin.H{"error": "span storage failed"})
 			return
@@ -294,7 +295,7 @@ func (s *Server) handleBatchIngest(c *gin.Context) {
 		if tr.ProjectID == "" {
 			tr.ProjectID = pid
 		}
-		if s.isDuplicateTrace(c.Request.Context(), tr, signature) {
+		if s.storedTraceSignature(c.Request.Context(), tr) == signature {
 			ingestedIDs = append(ingestedIDs, tr.ID)
 			continue
 		}
