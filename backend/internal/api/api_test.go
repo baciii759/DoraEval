@@ -16,6 +16,7 @@ import (
 	"agenteval-platform/internal/seed"
 	"agenteval-platform/internal/storage/sqlite"
 	"github.com/gin-gonic/gin"
+	mcpSDK "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestFullPlatformAPIFlow(t *testing.T) {
@@ -155,16 +156,12 @@ func TestFullPlatformAPIFlow(t *testing.T) {
 	}
 
 	// 7. Hosted MCP Server + real JSON-RPC tools/list Ping + Runtime Bundle
-	mcpStub := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(rw).Encode(map[string]any{
-			"jsonrpc": "2.0", "id": 1,
-			"result": map[string]any{
-				"tools": []map[string]any{
-					{"name": "query_order", "description": "Fetch order details"},
-				},
-			},
-		})
-	}))
+	server := mcpSDK.NewServer(&mcpSDK.Implementation{Name: "fixture", Version: "1"}, nil)
+	server.AddTool(&mcpSDK.Tool{Name: "query_order", Description: "Fetch order details", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcpSDK.CallToolRequest) (*mcpSDK.CallToolResult, error) {
+		t.Error("probe must only discover tools")
+		return nil, nil
+	})
+	mcpStub := httptest.NewServer(mcpSDK.NewStreamableHTTPHandler(func(*http.Request) *mcpSDK.Server { return server }, nil))
 	defer mcpStub.Close()
 
 	mcpPayload, _ := json.Marshal(map[string]any{

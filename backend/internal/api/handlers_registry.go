@@ -1,10 +1,7 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -428,100 +425,6 @@ func (s *Server) handleDeleteMCPServer(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
-}
-
-// handlePingMCPServer performs a real connectivity / JSON-RPC tools/list probe against HTTP/SSE MCP endpoints.
-func (s *Server) handlePingMCPServer(c *gin.Context) {
-	m, err := s.repo.GetMCPServer(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "mcp server not found"})
-		return
-	}
-	now := time.Now().UTC()
-	m.LastCheckedAt = &now
-
-	if m.Transport == "stdio" {
-		if strings.TrimSpace(m.Command) != "" {
-			m.HealthStatus = "HEALTHY"
-			m.LastError = "stdio 配置完整（本地命令行传输，由客户端拉起）"
-		} else {
-			m.HealthStatus = "UNREACHABLE"
-			m.LastError = "stdio command 不能为空"
-		}
-		_ = s.repo.SaveMCPServer(c.Request.Context(), m)
-		c.JSON(http.StatusOK, m)
-		return
-	}
-
-	if strings.TrimSpace(m.EndpointURL) == "" {
-		m.HealthStatus = "UNREACHABLE"
-		m.LastError = "endpoint_url 不能为空"
-		_ = s.repo.SaveMCPServer(c.Request.Context(), m)
-		c.JSON(http.StatusOK, m)
-		return
-	}
-
-	// Send standard MCP JSON-RPC tools/list request
-	rpcBody := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/list",
-		"params":  map[string]any{},
-	}
-	b, _ := json.Marshal(rpcBody)
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, m.EndpointURL, bytes.NewReader(b))
-	if err != nil {
-		m.HealthStatus = "UNREACHABLE"
-		m.LastError = err.Error()
-		_ = s.repo.SaveMCPServer(c.Request.Context(), m)
-		c.JSON(http.StatusOK, m)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	for k, v := range m.Headers {
-		req.Header.Set(k, v)
-	}
-	client := &http.Client{Timeout: 8 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		m.HealthStatus = "UNREACHABLE"
-		m.LastError = err.Error()
-		_ = s.repo.SaveMCPServer(c.Request.Context(), m)
-		c.JSON(http.StatusOK, m)
-		return
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if resp.StatusCode >= 400 {
-		m.HealthStatus = "UNREACHABLE"
-		m.LastError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	} else {
-		m.HealthStatus = "HEALTHY"
-		m.LastError = ""
-		// Auto-discover tools if JSON-RPC returned result.tools
-		var rpcResp struct {
-			Result struct {
-				Tools []struct {
-					Name        string         `json:"name"`
-					Description string         `json:"description"`
-					InputSchema map[string]any `json:"inputSchema"`
-				} `json:"tools"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(raw, &rpcResp); err == nil && len(rpcResp.Result.Tools) > 0 {
-			discovered := make([]domain.MCPToolDef, 0, len(rpcResp.Result.Tools))
-			for _, t := range rpcResp.Result.Tools {
-				discovered = append(discovered, domain.MCPToolDef{
-					Name: t.Name, Description: t.Description, InputSchema: t.InputSchema,
-				})
-			}
-			m.Tools = discovered
-		}
-	}
-	m.UpdatedAt = now
-	_ = s.repo.SaveMCPServer(c.Request.Context(), m)
-	c.JSON(http.StatusOK, m)
 }
 
 func buildMCPClientEntry(m domain.MCPServer) map[string]any {

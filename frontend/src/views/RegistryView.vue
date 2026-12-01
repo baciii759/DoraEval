@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/client'
+import { useMessage } from '../stores/message'
 import type { AgentRuntimeBundle, MCPServer, PromptAsset, SkillAsset } from '../api/types'
 import PixelGadgetIcon from '../components/PixelGadgetIcon.vue'
 import { useMascotStore } from '../stores/mascot'
 
 const mascot = useMascotStore()
 const activeTab = ref<'prompts' | 'skills' | 'mcps' | 'bundle'>('prompts')
-const toast = ref('')
+const message = useMessage()
+const showToast = message.show
 
-function showToast(msg: string) {
-  toast.value = msg
-  setTimeout(() => (toast.value = ''), 3200)
-}
-
-function copyText(txt: string, label: string) {
-  navigator.clipboard?.writeText(txt)
-  showToast(`已复制 ${label} 到剪贴板！`)
-  mascot.playClick()
+async function copyText(txt: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(txt)
+    showToast(`已复制${label}`)
+    mascot.playClick()
+  } catch {
+    showToast('复制失败，请检查浏览器的剪贴板权限。', 'error')
+  }
 }
 
 // ==================== 1. System Prompts ====================
@@ -191,7 +192,7 @@ async function removeSkill(id: string) {
 const mcps = ref<MCPServer[]>([])
 const showMCPModal = ref(false)
 const editingMCPId = ref('')
-const pingingId = ref('')
+const probing = ref(new Set<string>())
 const exportedMCPJson = ref('')
 const showExportModal = ref(false)
 
@@ -254,7 +255,7 @@ async function saveMCP() {
     headers = JSON.parse(mcpForm.value.headersJson || '{}')
     env = JSON.parse(mcpForm.value.envJson || '{}')
   } catch {
-    showToast('Headers 或 Env 必须是合法 JSON 对象')
+    showToast('Headers 或 Env 必须是合法 JSON 对象', 'error')
     return
   }
   const payload: Partial<MCPServer> = {
@@ -281,18 +282,20 @@ async function saveMCP() {
 }
 
 async function pingMCP(m: MCPServer) {
-  pingingId.value = m.id
-  mascot.setState('INSPECTING', `正在对 MCP Server「${m.name}」发起真实 tools/list 探活...`)
+  if (probing.value.has(m.id)) return
+  probing.value.add(m.id)
   try {
     const res = await api.pingMCPServer(m.id)
-    await loadMCPs()
+    mcps.value = mcps.value.map(item => item.id === m.id ? res : item)
     if (res.health_status === 'HEALTHY') {
-      mascot.setState('SUCCESS', `MCP 探活成功！发现 ${res.tools?.length || 0} 个工具。`, 3500)
+      showToast(res.transport === 'stdio' ? `${m.name} 命令配置完整` : `${m.name} 探活成功，发现 ${res.tools?.length || 0} 个工具`)
     } else {
-      mascot.setState('ALERT', `MCP 探活失败：${res.last_error || '不可达'}`, 4000)
+      showToast(`${m.name} 探活失败：${res.last_error || '服务不可达'}`, 'error')
     }
+  } catch {
+    showToast(`${m.name} 探活请求未完成，请刷新后重试。`, 'error')
   } finally {
-    pingingId.value = ''
+    probing.value.delete(m.id)
   }
 }
 
@@ -366,9 +369,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div v-if="toast" class="pixel-card-sm p-3 bg-[#DCFCE7] text-doraGreen font-semibold text-sm">
-      ✓ {{ toast }}
-    </div>
+
 
     <!-- ==================== TAB 1: SYSTEM PROMPTS ==================== -->
     <div v-if="activeTab === 'prompts'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -617,8 +618,8 @@ onMounted(async () => {
               <div class="font-mono text-xs text-doraMuted mt-1">slug: {{ m.slug }} · v{{ m.version }}</div>
             </div>
             <div class="flex gap-1.5">
-              <button @click="pingMCP(m)" :disabled="pingingId === m.id" class="pixel-btn pixel-btn-gold text-xs py-1 px-2">
-                {{ pingingId === m.id ? '探活中...' : 'Ping 探活' }}
+              <button @click="pingMCP(m)" :disabled="probing.has(m.id)" class="pixel-btn pixel-btn-gold text-xs py-1 px-2">
+                {{ probing.has(m.id) ? '探活中...' : 'Ping 探活' }}
               </button>
               <button @click="openMCPEdit(m)" class="pixel-btn text-xs py-1 px-2">编辑</button>
               <button @click="removeMCP(m.id)" class="pixel-btn pixel-btn-red text-xs py-1 px-2">删除</button>
@@ -634,10 +635,6 @@ onMounted(async () => {
             <template v-else>
               URL: {{ m.endpoint_url || '(未配置)' }}
             </template>
-          </div>
-
-          <div v-if="m.last_error" class="text-xs text-doraRed bg-[#FEE2E2] p-2 rounded border border-doraRed/40">
-            {{ m.last_error }}
           </div>
 
           <div v-if="m.tools?.length" class="space-y-1">
