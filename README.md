@@ -32,7 +32,8 @@ cd deploy
 docker compose up -d
 ```
 
-### 4. SDK 工具包与完整 Agent 接入指南
+### 4. SDK 工具包、官方 Skill 与完整 Agent 接入指南
+- 🤖 **DoraEval 官方 Agent Skill（查询 · 编辑 · 执行）**：[skills/doraeval/SKILL.md](./skills/doraeval/SKILL.md)（内含零依赖 CLI [`scripts/doraeval_cli.py`](./skills/doraeval/scripts/doraeval_cli.py) 与完整 API 参考 [`references/api_reference.md`](./skills/doraeval/references/api_reference.md)）
 - 🧰 **官方 SDK 专属接入指南（Python / Go / TypeScript：资源托管 + Trace 上传）**：[docs/SDK_GUIDE.md](./docs/SDK_GUIDE.md)（源码见 `sdk/python`、`sdk/go`、`sdk/typescript`）
 - 📖 **完整 Agent 平台接入指南（OTLP / Batch API / Webhook / CI 门禁 / 资产托管协议）**：[docs/AGENT_INTEGRATION_GUIDE.md](./docs/AGENT_INTEGRATION_GUIDE.md)
 - 快速测试脚本：`sdk-examples/otel_python_example.py` 与 `sdk-examples/ingest_curl_example.sh`。

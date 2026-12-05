@@ -16,9 +16,46 @@ const loading = ref(false)
 const lastRefreshed = ref('')
 
 const search = ref((route.query.search as string) || '')
-const statusFilter = ref('')
+const statusFilter = ref((route.query.status as string) || '')
 const loopFilter = ref((route.query.has_loop as string) || '')
 const toolFilter = ref('')
+const copiedTraceId = ref('')
+let copyTimer: number | undefined
+
+async function copyTraceId(traceId: string) {
+  let ok = false
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(traceId)
+      ok = true
+    }
+  } catch {
+    ok = false
+  }
+  if (!ok) {
+    const el = document.createElement('textarea')
+    el.value = traceId
+    el.setAttribute('readonly', '')
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    document.body.appendChild(el)
+    el.select()
+    try {
+      ok = document.execCommand('copy')
+    } finally {
+      document.body.removeChild(el)
+    }
+  }
+  if (ok) {
+    copiedTraceId.value = traceId
+    mascot.playClick()
+    mascot.setState('SUCCESS', `已复制 Trace ID：${traceId}`, 2200)
+    if (copyTimer) window.clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => {
+      if (copiedTraceId.value === traceId) copiedTraceId.value = ''
+    }, 1800)
+  }
+}
 
 async function fetchTraces(manual = false) {
   if (loading.value) return
@@ -57,6 +94,7 @@ watch(
   () => route.query,
   (q) => {
     if (typeof q.search === 'string') search.value = q.search
+    if (typeof q.status === 'string') statusFilter.value = q.status
     if (typeof q.has_loop === 'string') loopFilter.value = q.has_loop
     fetchTraces()
   },
@@ -154,7 +192,23 @@ function taskScore(tr: Trace) {
                 <div class="font-bold text-doraInk text-xs truncate" :title="tr.agent_version || tr.name">
                   {{ tr.agent_version || tr.name }}
                 </div>
-                <div class="font-mono text-[11px] text-doraMuted">{{ tr.id }}</div>
+                <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
+                  <span class="font-mono text-[11px] text-doraMuted truncate" :title="tr.id">{{ tr.id }}</span>
+                  <button
+                    type="button"
+                    @click.stop="copyTraceId(tr.id)"
+                    :title="`复制 Trace ID: ${tr.id}`"
+                    :aria-label="`复制 Trace ID ${tr.id}`"
+                    class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold rounded border transition cursor-pointer"
+                    :class="
+                      copiedTraceId === tr.id
+                        ? 'bg-[#DCFCE7] border-doraGreen text-doraGreen'
+                        : 'bg-[#F8FAFC] border-doraInk/25 text-doraInk/80 hover:bg-[#EAF6FF] hover:border-doraBlue hover:text-doraBlue'
+                    "
+                  >
+                    {{ copiedTraceId === tr.id ? '✓ 已复制' : '复制' }}
+                  </button>
+                </div>
               </td>
               <td class="max-w-xs">
                 <div class="truncate text-xs text-doraInk font-medium" :title="tr.input">{{ tr.input || tr.name }}</div>
