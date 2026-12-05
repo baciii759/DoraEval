@@ -175,6 +175,14 @@ async function submitQuickHumanScore() {
             <span v-if="trace.has_loop" class="pixel-badge bg-doraRed text-white animate-pixel-shake">
               ⚠ LOOP ALERT
             </span>
+            <button
+              v-if="trace.session_id"
+              @click="router.push(`/sessions/${encodeURIComponent(trace.session_id)}`)"
+              class="pixel-badge bg-[#EAF6FF] text-doraBlue hover:bg-doraBlue hover:text-white transition cursor-pointer"
+              :title="`查看 Session ${trace.session_id} 的全部多轮对话聚合分析`"
+            >
+              💬 所属 Session: {{ trace.session_id.slice(0, 12) }}{{ trace.session_id.length > 12 ? '…' : '' }} →
+            </button>
           </div>
           <div class="text-xs font-mono text-doraMuted mt-0.5">
             ID: {{ trace.id }} · Agent: {{ trace.agent_version }} · Latency: {{ trace.total_latency_ms }}ms · Tokens:

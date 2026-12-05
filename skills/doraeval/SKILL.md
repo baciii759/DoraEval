@@ -67,6 +67,7 @@ python skills/doraeval/scripts/doraeval_cli.py health
 | 平台健康与看板概览 | `$CLI health` / `$CLI analytics overview` / `$CLI analytics failure-modes` / `$CLI analytics trends` / `$CLI analytics pareto` |
 | 查询 Trace 列表 | `$CLI traces list --status ERROR --limit 20`（支持 `--has-loop true`、`--tool <name>`、`--session-id`、`--turn-id`、`--agent-version`、`--search`） |
 | 查看单条 Trace / 拓扑 / 脱敏调用日志 | `$CLI traces get <trace_id>` / `$CLI traces graph <trace_id>` / `$CLI traces logs <trace_id>` |
+| 按 Session 聚合查询多轮会话与时间轴 | `$CLI sessions list --min-turns 2 --limit 20` / `$CLI sessions get <session_id>` |
 | 查询异常诊断记录 | `$CLI diagnoses list --status OPEN --severity CRITICAL` / `$CLI traces diagnoses <trace_id>` |
 | 查询评测得分与 CoT 日志 | `$CLI scores list --passed false --metric faithfulness --limit 50`（支持 `--source LLM_JUDGE\|AUTO_RULE\|HUMAN`、`--search`） |
 | 导出人工复核金标 JSONL | `$CLI scores export-human --output human_scores.jsonl` |
@@ -97,6 +98,7 @@ python skills/doraeval/scripts/doraeval_cli.py health
 | 场景 | 命令示例 |
 |---|---|
 | 对单条 Trace 运行自动评测 | `$CLI exec evaluate-trace <trace_id> [--evaluator-ids ev_task_comp,ev_faithful]` |
+| 批量评测整个 Session 的全部轮次 | `$CLI exec evaluate-session <session_id> [--evaluator-ids ev_task_comp,ev_faithful]` |
 | 对 ERROR Trace 结合日志做根因诊断并保存 | `$CLI exec diagnose-trace <trace_id> [--mode auto\|rule_only] [--extra-context "刚切换上游网关"]` |
 | 将 Trace 沉淀到数据集或标注队列 | `$CLI exec promote-trace <trace_id> --target dataset --dataset-id <ds_id> --expected "理想回答要点"`<br>`$CLI exec promote-trace <trace_id> --target annotation_queue` |
 | 测评器沙盒 Dry-Run 试跑 | `$CLI exec dry-run <ev_id> --input "..." --actual "..." --expected "..." --actual-tools "t1,t2"` |

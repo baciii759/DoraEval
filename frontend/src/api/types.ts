@@ -544,3 +544,37 @@ export interface TraceDiagnosis {
   created_at: string
   updated_at: string
 }
+
+export interface SessionSummary {
+  session_id: string
+  project_id: string
+  user_id?: string
+  agent_version: string
+  status: string
+  turn_count: number
+  error_count: number
+  loop_count: number
+  first_input: string
+  last_input: string
+  last_output: string
+  total_latency_ms: number
+  avg_latency_ms: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  total_cost_usd: number
+  span_count: number
+  tool_call_count: number
+  avg_task_score?: number | null
+  started_at: string
+  ended_at: string
+  duration_ms: number
+  trace_ids: string[]
+}
+
+export interface SessionDetail {
+  summary: SessionSummary
+  turns: Trace[]
+  tool_usage: Record<string, number>
+  diagnosis_count: number
+}

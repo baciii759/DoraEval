@@ -19,6 +19,8 @@ type Repository interface {
 	ListTraces(ctx context.Context, filter TraceFilter) ([]Trace, int, error)
 	GetTrace(ctx context.Context, id string) (*Trace, error)
 	ListObservationsByTrace(ctx context.Context, traceID string) ([]Observation, error)
+	ListSessions(ctx context.Context, filter SessionFilter) ([]SessionSummary, int, error)
+	GetSession(ctx context.Context, projectID, sessionID string) (*SessionDetail, error)
 
 	// Scores (OLAP Layer in Enterprise Mode)
 	SaveScore(ctx context.Context, score *Score) error

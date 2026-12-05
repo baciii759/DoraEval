@@ -190,6 +190,24 @@ def cmd_traces(client: DoraEvalClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sessions(client: DoraEvalClient, args: argparse.Namespace) -> int:
+    act = args.action
+    if act == "list":
+        q = {
+            "search": args.search,
+            "status": args.status,
+            "has_loop": args.has_loop,
+            "agent_version": args.agent_version,
+            "min_turns": args.min_turns,
+            "limit": args.limit,
+            "offset": args.offset,
+        }
+        emit(client.request("GET", "/api/v1/sessions", query=q))
+    elif act == "get":
+        emit(client.request("GET", f"/api/v1/sessions/{urllib.parse.quote(args.session_id, safe='')}"))
+    return 0
+
+
 def cmd_diagnoses(client: DoraEvalClient, args: argparse.Namespace) -> int:
     act = args.action
     if act == "list":
@@ -697,6 +715,11 @@ def cmd_exec(client: DoraEvalClient, args: argparse.Namespace) -> int:
         if spec is not None:
             payload["spec"] = spec
         emit(client.request("POST", f"/api/v1/traces/{args.trace_id}/evaluate", body=payload))
+    elif act == "evaluate-session":
+        payload = {}
+        if args.evaluator_ids:
+            payload["evaluator_ids"] = parse_csv(args.evaluator_ids)
+        emit(client.request("POST", f"/api/v1/sessions/{urllib.parse.quote(args.session_id, safe='')}/evaluate", body=payload))
     elif act == "diagnose-trace":
         payload = {"mode": args.mode or "auto", "extra_context": args.extra_context or ""}
         emit(client.request("POST", f"/api/v1/traces/{args.trace_id}/diagnose", body=payload))
@@ -810,6 +833,21 @@ def build_parser() -> argparse.ArgumentParser:
         sp = pt_sub.add_parser(act)
         sp.add_argument("id")
     pt.set_defaults(func=cmd_traces)
+
+    # sessions (multi-turn aggregation)
+    pse = sub.add_parser("sessions", help="Query aggregated multi-turn Sessions")
+    pse_sub = pse.add_subparsers(dest="action", required=True)
+    pse_list = pse_sub.add_parser("list")
+    pse_list.add_argument("--search")
+    pse_list.add_argument("--status", choices=["OK", "ERROR"])
+    pse_list.add_argument("--has-loop", choices=["true", "false"])
+    pse_list.add_argument("--agent-version")
+    pse_list.add_argument("--min-turns", type=int, default=0)
+    pse_list.add_argument("--limit", type=int, default=20)
+    pse_list.add_argument("--offset", type=int, default=0)
+    pse_get = pse_sub.add_parser("get")
+    pse_get.add_argument("session_id")
+    pse.set_defaults(func=cmd_sessions)
 
     # diagnoses
     pd = sub.add_parser("diagnoses", help="Query or update saved ERROR trace diagnosis records")
@@ -1115,6 +1153,10 @@ def build_parser() -> argparse.ArgumentParser:
     px_ev.add_argument("--expected")
     px_ev.add_argument("--trajectory")
     px_ev.add_argument("--spec-json")
+
+    px_sev = px_sub.add_parser("evaluate-session")
+    px_sev.add_argument("session_id")
+    px_sev.add_argument("--evaluator-ids")
 
     px_dg = px_sub.add_parser("diagnose-trace")
     px_dg.add_argument("trace_id")

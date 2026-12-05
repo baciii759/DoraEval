@@ -572,3 +572,50 @@ type DiagnosisFilter struct {
 	Search    string
 	Limit     int
 }
+
+// --- Multi-Turn Session Aggregation ---
+
+type SessionFilter struct {
+	ProjectID    string
+	Search       string
+	Status       string // OK | ERROR
+	AgentVersion string
+	HasLoop      *bool
+	MinTurns     int
+	Limit        int
+	Offset       int
+}
+
+type SessionSummary struct {
+	SessionID      string    `json:"session_id"`
+	ProjectID      string    `json:"project_id"`
+	UserID         string    `json:"user_id,omitempty"`
+	AgentVersion   string    `json:"agent_version"`
+	Status         string    `json:"status"` // OK | ERROR
+	TurnCount      int       `json:"turn_count"`
+	ErrorCount     int       `json:"error_count"`
+	LoopCount      int       `json:"loop_count"`
+	FirstInput     string    `json:"first_input"`
+	LastInput      string    `json:"last_input"`
+	LastOutput     string    `json:"last_output"`
+	TotalLatencyMs int64     `json:"total_latency_ms"`
+	AvgLatencyMs   int64     `json:"avg_latency_ms"`
+	InputTokens    int       `json:"input_tokens"`
+	OutputTokens   int       `json:"output_tokens"`
+	TotalTokens    int       `json:"total_tokens"`
+	TotalCostUSD   float64   `json:"total_cost_usd"`
+	SpanCount      int       `json:"span_count"`
+	ToolCallCount  int       `json:"tool_call_count"`
+	AvgTaskScore   *float64  `json:"avg_task_score,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
+	EndedAt        time.Time `json:"ended_at"`
+	DurationMs     int64     `json:"duration_ms"`
+	TraceIDs       []string  `json:"trace_ids"`
+}
+
+type SessionDetail struct {
+	Summary        SessionSummary `json:"summary"`
+	Turns          []Trace        `json:"turns"`
+	ToolUsage      map[string]int `json:"tool_usage"`
+	DiagnosisCount int            `json:"diagnosis_count"`
+}

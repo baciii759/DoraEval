@@ -19,6 +19,8 @@ Base URL 格式：`https://<YOUR_DOMAIN>/doraeval` 或 `http://localhost:8080`�
 | Trace 详情 | `GET /api/v1/traces/:id` | 返回脱敏后的 Trace + `observations` + `scores` |
 | Trace DAG 拓扑 | `GET /api/v1/traces/:id/graph` | 返回交互式节点/边与 `has_loop`/`loop_detail` |
 | 完整调用日志 | `GET /api/v1/traces/:id/logs` | 返回按时间排序的脱敏 `trace` + `entries`（含 `doraeval.error`、`doraeval.call.request/response`、`doraeval.events`、`otel.events`） |
+| 多轮 Session 聚合列表 | `GET /api/v1/sessions` | `search`, `status` (`OK\|ERROR`), `has_loop` (`true\|false`), `agent_version`, `min_turns`, `limit`, `offset` |
+| 单 Session 多轮详情 | `GET /api/v1/sessions/:sessionId` | 返回 `summary`、按时间正序的 `turns`（含各轮脱敏 `observations` 与 `scores`）、`tool_usage` 与 `diagnosis_count` |
 | 异常诊断列表 | `GET /api/v1/diagnoses` | `trace_id`, `status` (`OPEN\|RESOLVED\|IGNORED`), `category`, `severity` (`CRITICAL\|HIGH\|MEDIUM\|LOW`), `search`, `limit` |
 | 单 Trace 诊断历史 | `GET /api/v1/traces/:id/diagnoses` | 返回该 Trace 保存的全部历史诊断记录 |
 | 评测记录总览 | `GET /api/v1/scores` | `metric`, `source` (`LLM_JUDGE\|AUTO_RULE\|TRAJECTORY\|HUMAN\|ONLINE`), `passed` (`true\|false`), `search`, `limit` |
@@ -57,6 +59,7 @@ Base URL 格式：`https://<YOUR_DOMAIN>/doraeval` 或 `http://localhost:8080`�
 |---|---|---|
 | 上报 Trace | `POST /v1/traces`（OTLP/HTTP JSON）<br>`POST /api/v1/ingest/batch` | 批量写入 Trace + Observations，自动脱敏并触发匹配的线上评测规则 |
 | 即时评测 Trace | `POST /api/v1/traces/:id/evaluate` | `{ "evaluator_ids": [], "expected_output": "", "expected_trajectory": [], "spec": CaseSpec }`（留空 `evaluator_ids` 表示运行所有已启用测评器） |
+| 批量评测整个 Session | `POST /api/v1/sessions/:sessionId/evaluate` | `{ "evaluator_ids": [] }`，对会话中全部轮次 Trace 逐一运行自动评测并落库 |
 | 异常 Trace 诊断 | `POST /api/v1/traces/:id/diagnose` | `{ "mode": "auto\|rule_only", "extra_context": "" }`，分析脱敏日志并自动持久化到 `trace_diagnoses` |
 | 沉淀 Trace | `POST /api/v1/traces/:id/promote` | `{ "target": "dataset\|annotation_queue", "dataset_id", "queue_id", "expected_output" }` |
 | 测评器沙盒调试 | `POST /api/v1/evaluators/:id/dry-run` | `{ "input", "actual_output", "expected_output", "expected_trajectory": [], "actual_tools": [], "spec": CaseSpec }` |

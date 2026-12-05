@@ -22,6 +22,8 @@ import type {
   PromptAsset,
   Score,
   ScoreLogItem,
+  SessionDetail,
+  SessionSummary,
   SkillAsset,
   Trace,
   TraceDiagnosis,
@@ -62,6 +64,20 @@ export const api = {
     http.post<TraceDiagnosis>(`/traces/${id}/diagnose`, payload || {}, { timeout: 60000 }).then((r) => r.data),
   listTraceDiagnoses: (id: string) =>
     http.get<{ items: TraceDiagnosis[]; total: number }>(`/traces/${id}/diagnoses`).then((r) => r.data),
+  listSessions: (params?: Record<string, any>) =>
+    http.get<{ items: SessionSummary[]; total: number }>('/sessions', { params }).then((r) => r.data),
+  getSession: (sessionId: string) =>
+    http.get<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}`).then((r) => r.data),
+  evaluateSession: (sessionId: string, payload?: { evaluator_ids?: string[] }) =>
+    http
+      .post<{
+        session_id: string
+        turn_count: number
+        evaluated_scores: number
+        passed_scores: number
+        judge_configured: boolean
+      }>(`/sessions/${encodeURIComponent(sessionId)}/evaluate`, payload || {}, { timeout: 180000 })
+      .then((r) => r.data),
   listDiagnoses: (params?: Record<string, any>) =>
     http
       .get<{

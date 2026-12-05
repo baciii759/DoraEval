@@ -66,6 +66,11 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/traces/:id/diagnose", s.handleDiagnoseTrace)
 		api.GET("/traces/:id/diagnoses", s.handleListTraceDiagnosesByTrace)
 
+		// Multi-Turn Sessions Aggregation
+		api.GET("/sessions", s.handleListSessions)
+		api.GET("/sessions/:sessionId", s.handleGetSession)
+		api.POST("/sessions/:sessionId/evaluate", s.handleEvaluateSession)
+
 		// Saved Error Trace Diagnoses
 		api.GET("/diagnoses", s.handleListDiagnoses)
 		api.PATCH("/diagnoses/:id", s.handleUpdateDiagnosis)
